@@ -128,7 +128,7 @@ def find_channel_locs(
     # plt.show()
     onethirdpoint = int(image_height / 3.0)
     twothirdpoint = int(image_height * 2.0 / 3.0)
-    default_open_end = twothirdpoint + proj_diff[twothirdpoint:].argmin()
+    default_open_end = twothirdpoint + np.abs(proj_diff[twothirdpoint:]).argmax()
     default_closed_end = (
         closed_compute[:onethirdpoint].argmax()
         if trench_length < 0
@@ -145,7 +145,7 @@ def find_channel_locs(
         channel_slice = phase_data[:, peak - crop_wp : peak + crop_wp]
         slice_projection_y = channel_slice.sum(axis=1)
         proj_diff = np.diff(slice_projection_y.astype(np.int32))
-        slice_open_end = twothirdpoint + proj_diff[twothirdpoint:].argmin()
+        slice_open_end = twothirdpoint + np.abs(proj_diff[twothirdpoint:]).argmax()
         slice_closed_end = (
             proj_diff[:onethirdpoint].argmax()
             if trench_length < 0
@@ -186,16 +186,15 @@ def channel_xcorr(img_path: Path, pad_size) -> list:
 
     if image_data.shape[0] > number_of_images:
         spacing = int(image_data.shape[0] / number_of_images)
-        image_data = image_data[::spacing, :, :]
+        image_data = image_data[::spacing, ...]
         if image_data.shape[0] > number_of_images:
-            image_data = image_data[:number_of_images, :, :]
+            image_data = image_data[:number_of_images, ...]
 
-    first_img = np.pad(image_data[0, :, :], pad_size, mode="reflect")
+    first_img = np.pad(image_data[0, ...], pad_size, mode="reflect")
 
     xcorr_array = []
     for img in image_data:
         xcorr_array.append(np.max(match_template(first_img, img)))
-
     return xcorr_array
 
 
@@ -216,7 +215,7 @@ def compute_xcorr(
 
     for fov_id in progress(user_spec_fovs):
         crosscorrs[fov_id] = {}
-        pool = Pool(num_analyzers)
+        # pool = Pool(num_analyzers)
 
         for peak_id in sorted(channel_masks[fov_id].keys()):
             print(
@@ -229,30 +228,32 @@ def compute_xcorr(
                 experiment_name,
                 fov_id,
                 peak_id,
-                phase_plane,
+                f"c{phase_plane}",
             )
             img_path = analysis_dir / "channels" / img_filename
-            crosscorrs[fov_id][peak_id] = pool.apply_async(
-                channel_xcorr, args=(img_path, alignment_pad)
-            )
+            crosscorrs[fov_id][peak_id] = channel_xcorr(img_path, alignment_pad)
+            # pool.apply_async(
+            #     channel_xcorr, args=(img_path, alignment_pad)
+            # )
 
         information("Waiting for cross correlation pool to finish for FOV %d." % fov_id)
 
-        pool.close()  # tells the process nothing more will be added.
-        pool.join()  # blocks script until everything has been processed and workers exit
+        # pool.close()  # tells the process nothing more will be added.
+        # pool.join()  # blocks script until everything has been processed and workers exit
 
         information("Finished cross correlations for FOV %d." % fov_id)
 
     for fov_id, peaks in crosscorrs.items():
         for peak_id, result in peaks.items():
-            if result.successful():
-                crosscorrs[fov_id][peak_id] = {
-                    "ccs": result.get(),
-                    "cc_avg": np.average(result.get()),
-                }
-
-            else:
-                crosscorrs[fov_id][peak_id] = False
+            # if result.successful():
+            #     print(result.get())
+            #     crosscorrs[fov_id][peak_id] = {
+            #         "ccs": result.get(),
+            #         "cc_avg": np.average(result.get()),
+            #     }
+            # else:
+            #     crosscorrs[fov_id][peak_id] = False
+            crosscorrs[fov_id][peak_id] = {"ccs": result, "cc_avg": np.average(result)}
 
     #    pickle.dump(crosscorrs, xcorrs_file, protocol=pickle.HIGHEST_PROTOCOL)
     json_crosscorrs = {}

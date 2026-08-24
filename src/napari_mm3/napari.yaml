@@ -5,12 +5,12 @@ contributions:
   - id: napari-mm3.TIFFConverter
     title: Converts an nd2 (or other bioformats supported filetype) file to TIFFs.
     python_name: napari_mm3._tiff_converter:TIFFExport
-  - id: napari-mm3.Compile
+  - id: napari-mm3.CropTraps
     title: Performs Mother Machine Analysis
-    python_name: napari_mm3._compile:Compile
-  - id: napari-mm3.Subtract
+    python_name: napari_mm3.crop_traps:CropTraps
+  - id: napari-mm3.SubtractBackground
     title: Performs Mother Machine Analysis
-    python_name: napari_mm3._subtract:Subtract
+    python_name: napari_mm3._subtract:SubtractBackground
   - id: napari-mm3.SegmentOtsu
     title: Performs Mother Machine Analysis
     python_name: napari_mm3._segment_otsu:SegmentOtsu
@@ -45,14 +45,14 @@ contributions:
   - command: napari-mm3.TIFFConverter
     display_name: TIFFConverter
     autogenerate: False
-  - command: napari-mm3.Compile
-    display_name: Compile
+  - command: napari-mm3.CropTraps
+    display_name: CropTraps
     autogenerate: False
   - command: napari-mm3.ChannelPicker
     display_name: PickChannels
     autogenerate: False
-  - command: napari-mm3.Subtract
-    display_name: Subtract
+  - command: napari-mm3.SubtractBackground
+    display_name: SubtractBackground
     autogenerate: False
   - command: napari-mm3.SegmentOtsu
     display_name: SegmentOtsu
