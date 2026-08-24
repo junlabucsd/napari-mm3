@@ -10,7 +10,6 @@ from typing import Annotated
 
 import napari
 import numpy as np
-import six
 import tifffile as tiff
 from napari import Viewer
 from napari.utils import progress
@@ -287,7 +286,7 @@ def subtract_fov_stack(
 
     # determine which peaks are to be analyzed
     ana_peak_ids = []
-    for peak_id, spec in six.iteritems(specs[fov_id]):
+    for peak_id, spec in specs[fov_id].items():
         if spec == 1:  # 0 means it should be used for empty, -1 is ignore
             ana_peak_ids.append(peak_id)
     ana_peak_ids = sorted(ana_peak_ids)  # sort for repeatability
@@ -355,7 +354,7 @@ def subtract_fov_stack(
 
 
 # averages a list of empty channels
-def average_empties(alignment_pad: int, imgs: list, align: bool = True) -> np.ndarray:
+def average_empties(alignment_pad: int, imgs: list, align: bool = True) -> TYXImage:
     """
     This function averages a set of images (empty channels) and returns a single image
     of the same size. It first aligns the images to the first image before averaging.
@@ -439,7 +438,7 @@ def average_empties_stack(
 
     # get peak ids of empty channels for this fov
     empty_peak_ids = []
-    for peak_id, spec in six.iteritems(specs[fov_id]):
+    for peak_id, spec in specs[fov_id].items():
         if spec == 0:  # 0 means it should be used for empty
             empty_peak_ids.append(peak_id)
     empty_peak_ids = sorted(empty_peak_ids)  # sort for repeatability
@@ -603,7 +602,7 @@ def subtract_live(
 ) -> TCYXImage:
     for channel, is_phase in enumerate(channel_to_phase_map):
         # edit in place (performacne!)
-        # add a new axis as a fake time axis so i can reuse code from above.
+        # add a new axis as a fake time axis so i can reuse code
         if is_phase:
             image[channel] = subtract_phase(
                 None,
