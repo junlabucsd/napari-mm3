@@ -228,7 +228,7 @@ def compute_xcorr(
                 experiment_name,
                 fov_id,
                 peak_id,
-                f"c{phase_plane}",
+                f"{phase_plane}",
             )
             img_path = analysis_dir / "channels" / img_filename
             crosscorrs[fov_id][peak_id] = channel_xcorr(img_path, alignment_pad)
@@ -642,7 +642,7 @@ def compile(in_paths: InPaths, p: RunParams, out_paths: OutPaths) -> None:
         )
 
 
-class Compile(MM3Container2):
+class CropTraps(MM3Container2):
     def __init__(self, viewer: Viewer):
         super().__init__(viewer)
         self.viewer = viewer
@@ -727,7 +727,7 @@ if __name__ == "__main__":
     """
 
     parser = argparse.ArgumentParser(
-        description="Compile and segment image TIFFs into individual channel traps"
+        description="Crop and split mage TIFFs into individual channel traps"
     )
 
     # Input/Output parameters

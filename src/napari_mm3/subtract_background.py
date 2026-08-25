@@ -34,6 +34,7 @@ class SubtractMode(enum.Enum):
 
 
 # common image type. T = time axis, C = color axis, YX = the image
+type YXImage = np.ndarray
 type TCYXImage = np.ndarray
 type CYXImage = np.ndarray
 type TYXImage = np.ndarray
@@ -111,9 +112,9 @@ def gen_default_run_params(in_files: InPaths):
 def subtract_phase(
     debug,
     alignment_pad: int,
-    cropped_channel: TYXImage,
-    empty_channel: TYXImage,
-) -> TYXImage | None:
+    cropped_channel: YXImage,
+    empty_channel: YXImage,
+) -> YXImage | None:
     """subtract_phase aligns and subtracts an empty phase contrast channel (trap) from a channel containing cells.
     The subtracted image returned is the same size as the image given. It may however include
     data points around the edge that are meaningless but not marked.
@@ -354,7 +355,9 @@ def subtract_fov_stack(
 
 
 # averages a list of empty channels
-def average_empties(alignment_pad: int, imgs: list, align: bool = True) -> TYXImage:
+def average_empties(
+    alignment_pad: int, imgs: list[YXImage], align: bool = True
+) -> YXImage:
     """
     This function averages a set of images (empty channels) and returns a single image
     of the same size. It first aligns the images to the first image before averaging.
@@ -594,28 +597,26 @@ def subtract(in_paths: InPaths, run_params: RunParams, out_paths: OutPaths):
 
 
 def subtract_live(
-    image: CYXImage,
-    empty: CYXImage,
-    append_sub_stack: TCYXImage,
-    channel_to_phase_map: list[bool],
+    image: YXImage,
+    empty: YXImage,
+    append_sub_stack: TYXImage,
+    phase: bool,
     alignment_pad: int,
-) -> TCYXImage:
-    for channel, is_phase in enumerate(channel_to_phase_map):
-        # edit in place (performacne!)
-        # add a new axis as a fake time axis so i can reuse code
-        if is_phase:
-            image[channel] = subtract_phase(
-                None,
-                alignment_pad,
-                cropped_channel=image[channel][np.newaxis, ...],
-                empty_channel=empty[channel][np.newaxis, ...],
-            )
-        else:
-            image[channel] = subtract_fluor(
-                image[channel, np.newaxis, ...], empty[channel, np.newaxis, ...]
-            )
-    final_stack = np.concatenate((append_sub_stack, image[np.newaxis, ...]), axis=0)
-    return final_stack
+) -> TYXImage:
+    if phase:
+        print(image.shape)
+        print(empty.shape)
+        im = subtract_phase(
+            None,
+            alignment_pad,
+            cropped_channel=image,
+            empty_channel=empty,
+        )
+        assert isinstance(im, np.ndarray)
+    else:
+        im = subtract_fluor(image, empty)
+
+    return np.concatenate((append_sub_stack, im[np.newaxis, ...]), axis=0)
 
 
 class SubtractBackground(MM3Container2):
