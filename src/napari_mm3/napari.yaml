@@ -10,13 +10,13 @@ contributions:
     python_name: napari_mm3.crop_traps:CropTraps
   - id: napari-mm3.SubtractBackground
     title: Performs Mother Machine Analysis
-    python_name: napari_mm3._subtract:SubtractBackground
+    python_name: napari_mm3.subtract_background:SubtractBackground
   - id: napari-mm3.SegmentOtsu
     title: Performs Mother Machine Analysis
-    python_name: napari_mm3._segment_otsu:SegmentOtsu
+    python_name: napari_mm3.segment_otsu:SegmentOtsu
   - id: napari-mm3.SegmentUnet
     title: Performs Mother Machine Analysis
-    python_name: napari_mm3._segment_unet:SegmentUnet
+    python_name: napari_mm3.segment_unet:SegmentUnet
   - id: napari-mm3.Track
     title: Performs Mother Machine Analysis
     python_name: napari_mm3._track:Track
