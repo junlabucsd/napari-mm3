@@ -176,25 +176,19 @@ class CellGraph:
         self,
         cell_id: CellId,
         t,
-        region1: Optional[RegionProperties] = None,
-        region2: Optional[RegionProperties] = None,
-    ):
+        region1: RegionProperties,
+        region2: RegionProperties,
+    ) -> tuple[CellId, CellId]:
         self.leaves.remove(cell_id)
 
-        if region1 and region2:
-            daughter1 = self.add_leaf(t, region1, orphan=False)
-            daughter2 = self.add_leaf(t, region2, orphan=False)
-            edge = DivisionEdge(daughter1=daughter1, daughter2=daughter2)
-        elif region1:
-            daughter1 = self.add_leaf(t, region1, orphan=False)
-            edge = DivisionEdgeSingle(daughter=daughter1)
-        elif region2:
-            daughter2 = self.add_leaf(t, region2, orphan=False)
-            edge = DivisionEdgeSingle(daughter=daughter2)
-        else:
-            return
+        daughter1 = self.add_leaf(t, region1, orphan=False)
+        daughter2 = self.add_leaf(t, region2, orphan=False)
+
+        edge = DivisionEdge(daughter1=daughter1, daughter2=daughter2)
 
         self.edges[cell_id] = edge
+
+        return daughter1, daughter2
 
 
 def trace_cell_growths(cell_graph: CellGraph, cell_id: CellId) -> list[CellId]:
@@ -371,7 +365,7 @@ def link_new_regions(
         leaf_region_map[closest_leaf_id].append(region)
         leaf_region_dist_map[closest_leaf_id].append(y_dist_region_to_leaf)
 
-    # given the above map, check for reasonable cell events.
+    # given the above map, check for reasonable cell events that may have transpired
     for leaf_id in leaf_region_map.keys():
         leaf_region = graph.regions[leaf_id]
         closest_regions_to_leaf = leaf_region_map[leaf_id]
@@ -387,12 +381,20 @@ def link_new_regions(
             continue
         if len(closest_regions_to_leaf) >= 2:
             # note: tuples are compared element-by-element, which makes this work.
+            sort_tiebreaker = range(len(region_to_leaf_distances))
             sorted_regions = [
                 r
-                for _, r in sorted(
-                    zip(region_to_leaf_distances, closest_regions_to_leaf)
+                for _, _, r in sorted(
+                    zip(
+                        region_to_leaf_distances,
+                        sort_tiebreaker,  # This acts as a tie breaker. Should make this neater.
+                        closest_regions_to_leaf,
+                    )
                 )
             ]
+
+            # accidental growth might turn into division, accidental division will never turn into growth.
+            # thus, prefer growth to division.
             rest_of_rs = []
             if check_growth(track_params, y0, leaf_region, sorted_regions[0]):
                 graph.connect_leaf_to_region(leaf_id, t, sorted_regions[0])
@@ -409,17 +411,19 @@ def link_new_regions(
             ):
                 r1, r2 = sorted_regions[0], sorted_regions[1]
                 rest_of_rs = sorted_regions[2:]
+
+                d1, d2 = graph.divide_cell(leaf_id, t, r1, r2)
+
+                # if one of the regions is out of bounds, don't bother tracking it.
                 if (r1.centroid[0] >= track_params.y_cutoff) or (
                     r1.label > track_params.region_cutoff
                 ):
-                    r1 = None
+                    graph.remove_leaf(d1)
 
                 if (r2.centroid[0] >= track_params.y_cutoff) or (
                     r2.label > track_params.region_cutoff
                 ):
-                    r2 = None
-
-                graph.divide_cell(leaf_id, t, r1, r2)
+                    graph.remove_leaf(d2)
 
             add_regions(graph, track_params, t, rest_of_rs)
 
@@ -727,7 +731,7 @@ class InPaths:
     specs_path: Path = Path("./analysis/specs.yaml")
     segmented_dir: Annotated[Path, {"mode": "d"}] = Path("./analysis/segmented")
     channels_dir: Annotated[Path, {"mode": "d"}] = Path("./analysis/channels")
-    seg_img: Annotated[str, {"choices": ["seg_unet", "seg_otsu"]}] = "seg_otsu"
+    seg_img: Annotated[str, {"choices": ["seg_unet", "seg_otsu"]}] = "seg_unet"
 
 
 @dataclass
