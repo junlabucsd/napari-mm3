@@ -25,19 +25,19 @@ from ._deriving_widgets import (
     load_tiff,
     warning,
 )
-from .utils import TIFF_FORMAT_NO_PEAK, TIFF_FORMAT_PEAK
+from .utils import (
+    TIFF_FORMAT_NO_PEAK,
+    TIFF_FORMAT_PEAK,
+    CYXImage,
+    TCYXImage,
+    TYXImage,
+    YXImage,
+)
 
 
 class SubtractMode(enum.Enum):
     PHASE = 0
     FLUORESCENCE = 1
-
-
-# common image type. T = time axis, C = color axis, YX = the image
-type YXImage = np.ndarray
-type TCYXImage = np.ndarray
-type CYXImage = np.ndarray
-type TYXImage = np.ndarray
 
 
 @dataclass
@@ -599,13 +599,10 @@ def subtract(in_paths: InPaths, run_params: RunParams, out_paths: OutPaths):
 def subtract_live(
     image: YXImage,
     empty: YXImage,
-    append_sub_stack: TYXImage,
     phase: bool,
     alignment_pad: int,
 ) -> TYXImage:
     if phase:
-        print(image.shape)
-        print(empty.shape)
         im = subtract_phase(
             None,
             alignment_pad,
@@ -616,7 +613,7 @@ def subtract_live(
     else:
         im = subtract_fluor(image, empty)
 
-    return np.concatenate((append_sub_stack, im[np.newaxis, ...]), axis=0)
+    return im
 
 
 class SubtractBackground(MM3Container2):

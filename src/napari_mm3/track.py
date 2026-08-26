@@ -1,4 +1,5 @@
 import multiprocessing as mp
+import pickle
 from collections import namedtuple
 from concurrent import futures as cf
 from dataclasses import dataclass
@@ -15,6 +16,8 @@ from napari.utils import progress
 from skimage import io
 from skimage.measure import regionprops
 from skimage.measure._regionprops import RegionProperties
+
+from napari_mm3.live_mode import TYXImage
 
 from ._deriving_widgets import (
     FOVList,
@@ -33,6 +36,8 @@ from .utils import (
     find_complete_cells,
     write_cells_to_json,
 )
+
+CHANNEL_CELL_GRAPH = "%s_track_xy%03d_p%04d.pickle"
 
 
 @dataclass
@@ -581,9 +586,44 @@ def make_channel_lineages(
             add_regions(graph, track_params, t, regions)
         else:
             link_new_regions(track_params, graph, regions, t)
-    # print(graph)
-    # print(graph)
+
+    # TODO: parametrize this
+    track_path = Path("./analysis/tracks")
+    track_path.mkdir(exist_ok=True)
+    graph_path = track_path / (CHANNEL_CELL_GRAPH % ("", fov_id, peak_id))
+    with graph_path.open("wb") as f:
+        pickle.dump(graph, f, protocol=pickle.HIGHEST_PROTOCOL)
     return graph
+
+
+def track_single_step(
+    t: int,
+    fov_id: int,
+    peak_id: int,
+    new_regions: list[RegionProperties],
+    track_params: TrackParams,
+):
+    """
+    Add the new regions listed to the cell graph.
+    Modifies the associated file.
+    """
+    track_path = Path("./analysis/tracks")
+    graph_path = track_path / (CHANNEL_CELL_GRAPH % ("", fov_id, peak_id))
+    try:
+        with graph_path.open("rb") as f:
+            cell_graph = pickle.load(f)
+    except FileNotFoundError:
+        print(f"{graph_path} was not found")
+        return
+    prune_leaves(cell_graph, t, track_params.lost_cell_time)
+    if not cell_graph.leaves:
+        add_regions(cell_graph, track_params, t, new_regions)
+    else:
+        link_new_regions(track_params, cell_graph, new_regions, t)
+
+    with graph_path.open("wb") as f:
+        pickle.dump(cell_graph, f, protocol=pickle.HIGHEST_PROTOCOL)
+    return cell_graph
 
 
 def make_channel_lineage_old(
@@ -696,7 +736,7 @@ def make_lineages_fov(
     return cells
 
 
-def load_lineage_image(lin_dir, experiment_name, fov_id, peak_id):
+def load_lineage_image(lin_dir, experiment_name, fov_id, peak_id) -> TYXImage:
     """Loads a lineage image for the given FOV and peak
 
     Returns
@@ -1031,7 +1071,7 @@ def get_lineage_times(cells: dict[str, Cell], lineage: list[str]) -> list[int]:
     """
     all_times = []
     for cell_id in lineage:
-        cell_times = cells[cell_id].times
+        cell_times = cells[cell_id].time_idxs
         all_times += cell_times
     # all_times = list(set(all_times))
     return sorted(set(all_times))
@@ -1046,7 +1086,7 @@ def screenspace_centroids(cell: Cell, img_width):
     return xs, ys
 
 
-def plot_lineage(cells: dict, cell_lineage: list[str], img_stack: np.ndarray):
+def plot_lineage(cells: dict, cell_lineage: list[str], img_stack: TYXImage):
     width = img_stack.shape[-1]
     t0 = cells[cell_lineage[0]].times[0]
     lineage_times = get_lineage_times(cells, cell_lineage)

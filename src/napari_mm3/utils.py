@@ -12,6 +12,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import polars as pl
 import scipy.io as sio
 import scipy.stats as sps
 import seaborn as sns
@@ -24,6 +25,12 @@ from skimage.measure._regionprops import RegionProperties
 TIFF_FORMAT_PEAK = "%s_xy%03d_p%04d_%s.tif"
 TIFF_FORMAT_NO_PEAK = "%s_xy%03d_%s.tif"
 TIFF_FORMAT_PEAK_NO_SUFFIX = "%s_xy%03d_p%04d.tif"
+
+# common image type. T = time axis, C = color axis, YX = the image
+type YXImage = np.ndarray
+type TCYXImage = np.ndarray
+type CYXImage = np.ndarray
+type TYXImage = np.ndarray
 
 
 @dataclass
@@ -45,45 +52,34 @@ class Cell:
     birth_time_idx: int
     labels: list[int]
     bboxes_px: list[list[list[int]]]
-    areas_px: list[int]
     orientations_rad: list[float]
     centroids_px: list[list[int]]
-    lengths_px: list[float]
-    widths_px: list[float]
-    areas_px2: list[float]
-    volumes_px3: list[float]
+    lengths_um: list[float]
+    widths_um: list[float]
+    areas_um2: list[int]
+    volumes_um3: list[float]
 
     # only for complete cells
     daughter_ids: None | list[str]
     division_time_idx: None | int
     abs_division_time_s: None | float
     elong_rate_per_hr: None | float
-    sb_px: None | float
-    sd_px: None | float
-    delta: None | float
-    septum_position_px: None | float
-    division_length_px: None | float
-    division_width_px: None | float
+    sb_um: None | float
+    sd_um: None | float
+    delta_um: None | float
+    septum_position_fraction: None | float
+    division_length_um: None | float
+    division_width_um: None | float
 
     complete: bool
 
     # only for fluorescent cells.
-    total_fluorescence: dict[str, np.ndarray] | None = None
+    tot_fls: dict[str, np.ndarray] | None = None
+    area_avg_fl_px2: dict[str, np.ndarray] | None = None
+    vol_avg_fl_px3: dict[str, np.ndarray] | None = None
 
     # only for multiplexed experiments
     strain: str | None = None
-
-    @property
-    def times_w_div(self):
-        return self.time_idxs + [self.division_time_idx]
-
-    @property
-    def abs_times_w_div(self):
-        return self.abs_times_s + [self.abs_division_time_s]
-
-    @property
-    def tau(self):
-        return (self.abs_times_s[-1] - self.abs_times_s[0]) / 60.0
 
 
 Cells = dict[str, Cell]
@@ -110,19 +106,17 @@ def construct_cell(
         return np.pi / 2 + region.orientation
 
     length_and_widths = np.array([feretdiameter(r) for r in regions])
-    lengths, widths = length_and_widths[:, 0], length_and_widths[:, 1]
-
+    lengths_um, widths_um = (
+        length_and_widths[:, 0] * pxl2um,
+        length_and_widths[:, 1] * pxl2um,
+    )
+    areas_um2 = [r.area * pxl2um**2 for r in regions]
     # calculate cell volume as cylinder plus hemispherical ends (sphere). Unit is px^3
-    volumes = [
-        (lengths - widths) * np.pi * (widths / 2) ** 2
-        + (4 / 3) * np.pi * (widths / 2) ** 3
-    ]
+    cell_cylinder = (lengths_um - widths_um) * np.pi * (widths_um / 2) ** 2
+    cell_caps = (4 / 3) * np.pi * (widths_um / 2) ** 3
+    volumes_um3 = cell_cylinder + cell_caps
 
-    areas_px = np.array([r.area for r in regions])
-    areas_um2 = areas_px * pxl2um**2
-    volumes_um3 = np.array(volumes) * pxl2um**3
-
-    abs_times_s = [time_table[fov][t] for t in times]
+    abs_times_s = [time_table[fov][t - 1] for t in times]
     complete = False
 
     if len(daughters) == 2:
@@ -133,16 +127,16 @@ def construct_cell(
         """
         complete = True
         daughter1, daughter2 = daughters
-        sb = lengths[0] * pxl2um
+        sb_um = lengths_um[0]
         # needs to be refactored
-        sd = daughter1.lengths_px[0] + daughter2.lengths_px[0]
-        delta = sd - sb
+        sd_um = daughter1.lengths_um[0] + daughter2.lengths_um[0]
+        delta_um = sd_um - sb_um
         division_time = daughter1.birth_time_idx
-        abs_division_time_s = time_table[fov][division_time]
-        division_length_px = daughter1.lengths_px[0] + daughter2.lengths_px[0]
-        division_width_px = (daughter1.widths_px[0] + daughter2.widths_px[0]) / 2
-        septum_position = daughter1.lengths_px[0] / (
-            daughter2.lengths_px[0] + daughter2.lengths_px[0]
+        abs_division_time_s = time_table[fov][division_time - 1]
+        division_length_um = daughter1.lengths_um[0] + daughter2.lengths_um[0]
+        division_width_um = (daughter1.widths_um[0] + daughter2.widths_um[0]) / 2
+        septum_position = daughter1.lengths_um[0] / (
+            daughter1.lengths_um[0] + daughter2.lengths_um[0]
         )
 
         elong_rate = None
@@ -152,11 +146,12 @@ def construct_cell(
                 rel_times_hr = (
                     (np.array(abs_times_s) - abs_times_s[0]) / 60.0 / 60.0
                 ).astype(np.float64)
-                log_lengths = (np.log(lengths * pxl2um + [division_length_px])).astype(
+                log_lengths = (np.log(lengths_um + [division_length_um])).astype(
                     np.float64
                 )
 
                 p = np.polyfit(rel_times_hr, log_lengths, 1)  # this wants float64
+                # old form: sb*2**(alpha*t)
                 elong_rate = p[0]  # convert to hours
             except ValueError:
                 print(f"Elongation rate calculate failed for {id}.")
@@ -169,78 +164,29 @@ def construct_cell(
         peak=int(cell_id.split("p")[1].split("t")[0]),
         birth_label=regions[0].label,
         time_idxs=times,
-        abs_times_s=[time_table[fov][t] for t in times],
+        abs_times_s=abs_times_s,
         birth_time_idx=times[0],
         labels=[r.label for r in regions],
         bboxes_px=[r.bbox for r in regions],
-        areas_px=[r.area for r in regions],
         orientations_rad=[orient(r) for r in regions],
         centroids_px=[r.centroid for r in regions],
-        lengths_px=lengths * pxl2um,
-        widths_px=widths * pxl2um,
-        areas_px2=areas_um2,
-        volumes_px3=volumes_um3,
-        daughter_ids=[daughter.id for daughter in daughters],
+        lengths_um=lengths_um,
+        widths_um=widths_um,
+        areas_um2=areas_um2,
+        volumes_um3=volumes_um3,
         # only for complete cells
+        daughter_ids=[daughter.id for daughter in daughters] if complete else None,
         division_time_idx=division_time if complete else None,
         abs_division_time_s=abs_division_time_s if complete else None,
         elong_rate_per_hr=elong_rate if complete else None,
-        delta=delta if complete else None,
-        sb_px=sb if complete else None,
-        sd_px=sd if complete else None,
-        septum_position_px=septum_position if complete else None,
-        division_length_px=division_length_px if complete else None,
-        division_width_px=division_width_px if complete else None,
+        delta_um=delta_um if complete else None,
+        sb_um=sb_um if complete else None,
+        sd_um=sd_um if complete else None,
+        septum_position_fraction=septum_position if complete else None,
+        division_length_um=division_length_um if complete else None,
+        division_width_um=division_width_um if complete else None,
         complete=complete if complete else False,
     )
-
-
-def compute_cell_df(cells: Cells) -> pd.DataFrame:
-    cols = ["fov", "peak", "birth_time", "complete", "birth_region", "cell_id"]
-    df = pd.DataFrame({c: [] for c in cols})
-    for cell in cells.values():
-        for c in cols:
-            df[c].append(getattr(cell, c))
-
-    df = df.sort_values(by=["fov", "peak", "birth_time", "birth_label"])
-    return df
-
-
-def dataframe_cell_stat(
-    cells: Cells,
-    fn: Callable[[Cell], Any],
-    celldf: pd.DataFrame,
-    out_name: str | None = None,
-) -> list[Any]:
-    """
-    Computes a statistic for every cell, and writes it to a dataframe
-    Inputs:
-        cells: the cells to analyze
-        fn: the statistic you want to compute
-        celldf: if you want to save the stat to a dataframe, the dataframe to use
-        out_name (optional): if saving the stat to a dataframe and you want a custom column name instead of the function name.
-    Returns:
-        values list[Any]
-    """
-    values = []
-    if out_name is None:
-        if isinstance(fn, FunctionType):
-            out_name = fn.__name__
-        else:
-            raise ValueError(
-                "If adding a new column to a datasheet and using a Callable without __name__ "
-                "(likely a lambda expression), you must supply a column name."
-            )
-
-    for row in celldf:
-        cell_id = row["cell_id"]
-        cur_cell = cells[cell_id]
-        stat = fn(cur_cell)
-        values.append(stat)
-
-    celldf[out_name] = values
-
-    return values
 
 
 def load_specs(path: Path) -> dict:
@@ -297,16 +243,6 @@ def write_cells_to_matlab(cells, path_out):
         cells[cell_id] = new_cell
     with open(path_out, "wb") as f:
         sio.savemat(f, cells)
-
-
-def cell_from_dict(in_dict):
-    """Helper function for json deserialization.
-    Turns a dictionary from a serialized cell object to a 'cell' object.
-    """
-    cell = Cell(**in_dict)
-    for key, val in in_dict.items():
-        vars(cell)[key] = val
-    return cell
 
 
 # %% Random utility function for parsing range strings
@@ -422,7 +358,14 @@ def find_screenspace_foci(cells: Cells):
     return np.array(x_pts), np.array(y_pts), np.array(times)
 
 
-# %% Cell class and related functions
+def cell_from_dict(in_dict):
+    """Helper function for json deserialization.
+    Turns a dictionary from a serialized cell object to a 'cell' object.
+    """
+    cell = Cell(**in_dict)
+    for key, val in in_dict.items():
+        vars(cell)[key] = val
+    return cell
 
 
 def read_cells_from_json(path_in: Path) -> dict[str, Cell]:
@@ -632,19 +575,6 @@ def create_focus_id(region, t, peak, fov, experiment_name=None):
     return focus_id
 
 
-# function for a growing cell, used to calculate growth rate
-def cell_growth_func(t, sb, elong_rate):
-    """
-    Assumes you have taken log of the data.
-    It also allows the size at birth to be a free parameter, rather than fixed
-    at the actual size at birth (but still uses that as a guess)
-    Assumes natural log, not base 2 (though I think that makes less sense)
-
-    old form: sb*2**(alpha*t)
-    """
-    return sb + elong_rate * t
-
-
 def filter_cells(cells: Cells, filt_func: Callable[[Cell], bool]) -> Cells:
     new_dict = {}
     for cell_id, cell_obj in cells.items():
@@ -720,7 +650,7 @@ def organize_cells_by_channel_new(
             else:
                 cells_by_fov_peak[cell.fov][cell.peak] = {cell_id: cell}
         else:
-            cells_by_fov_peak[cell.fov] = {cell.peak: {cell_id: cell}}
+            cells_by_fov_peak[cell.fov] = {cell.peak: {cell.id: cell}}
 
     return cells_by_fov_peak
 
@@ -786,19 +716,29 @@ def gen_label_to_cell_mapping(cells, specs) -> dict:
 
 
 # %%
+def gen_cell_intensities(
+    region_labels: list[int], segs: np.ndarray, intensity: np.ndarray
+):
+    total_intensities = []
+    for r, s, i in zip(region_labels, segs, intensity):
+        cell_mask = s == r
+        cur_i = np.sum(i[cell_mask])
+        total_intensities.append(cur_i)
+    return np.array(total_intensities)
+
+
 def find_all_cell_intensities_helper(
-    cells,
+    fov_cells: dict[int, dict[int, dict[str, Cell]]],
     intensity_directory,
     seg_directory,
     channel_name: str,
+    seg_suffix: str = "seg_unet",
     apply_background_correction=False,
 ):
-    fov_cells = organize_cells_by_channel_new(cells)
     # iterate over each fov in specs
-    for fov_id, fov_peaks in fov_cells.items():
+    for fov_id in fov_cells:
         print(f"Computing fluorescence for FOV {fov_id}")
-        # iterate over each peak in fov
-        for peak_id, peak_cells in fov_peaks.items():
+        for peak_id in fov_cells[fov_id]:
             # Load fluorescent images and segmented images for this channel
             fl_stack_name = TIFF_FORMAT_PEAK % (
                 "",
@@ -806,43 +746,52 @@ def find_all_cell_intensities_helper(
                 peak_id,
                 channel_name,
             )
-            fl_stack: np.ndarray = tiff.imread(intensity_directory / fl_stack_name)  # ty: ignore
-            try:
-                seg_stack_name = TIFF_FORMAT_PEAK % (
-                    "",
-                    fov_id,
-                    peak_id,
-                    "seg_unet",
-                )
-                seg_stack: np.ndarray = tiff.imread(seg_directory / seg_stack_name)  # ty: ignore
-            except FileNotFoundError:
-                seg_stack_name = TIFF_FORMAT_PEAK % (
-                    "",
-                    fov_id,
-                    peak_id,
-                    "seg_otsu",
-                )
-                seg_stack: np.ndarray = tiff.imread(seg_directory / seg_stack_name)  # ty: ignore
+            fl_stack: np.ndarray = tiff.imread(
+                intensity_directory / fl_stack_name
+            )  # ty: ignore
+            seg_stack_name = TIFF_FORMAT_PEAK % (
+                "",
+                fov_id,
+                peak_id,
+                seg_suffix,
+            )
+            seg_stack: np.ndarray = tiff.imread(
+                seg_directory / seg_stack_name
+            )  # ty: ignore
 
+            fl_stack_background = fl_stack * (seg_stack == 0)
+            fl_stack_medians = np.median(fl_stack_background, axis=(-2, -1))
+            noise_level = 1.483 * np.median(
+                np.abs(
+                    fl_stack_background - fl_stack_medians[:, np.newaxis, np.newaxis]
+                )
+            )
+            peak_cells = fov_cells[fov_id][peak_id]
             for _, cell in peak_cells.items():
-                cell_times = cell.time_idxs
-                cell_labels = cell.labels
-                total_fluorescences = []
-
-                for i, t in enumerate(cell_times):
-                    frame, cell_label = t - 1, cell_labels[i]
-                    # can't do this via numpy because sometimes the cell_label changes (eg, if a higher cell divides)
-                    cell_mask = seg_stack[frame, :, :] == cell_label
-
-                    total_fluorescence = np.sum(fl_stack[frame, cell_mask])
-                    total_fluorescences.append(total_fluorescence)
-
-                total_fluorescences = np.array(total_fluorescences)
-
-                if cell.total_fluorescence is None:
-                    cell.total_fluorescence = {channel_name: total_fluorescences}
+                cell_times = [i - 1 for i in cell.time_idxs]
+                fl_tots = (
+                    gen_cell_intensities(
+                        cell.labels, seg_stack[cell_times], fl_stack[cell_times]
+                    )
+                    - noise_level
+                )
+                area_avg_fl_px2 = fl_tots / cell.areas_um2 / cell.pxl2um**2
+                vol_avg_fl_px3 = fl_tots / cell.areas_um2 / cell.pxl2um**3
+                if cell.tot_fls is None:
+                    cell.tot_fls = {channel_name: fl_tots.tolist()}
+                    cell.area_avg_fl_px2 = {channel_name: area_avg_fl_px2.tolist()}
+                    cell.vol_avg_fl_px3 = {channel_name: vol_avg_fl_px3.tolist()}
                 else:
-                    cell.total_fluorescence[channel_name] = total_fluorescences
+                    cell.tot_fls[channel_name] = fl_tots.tolist()
+                    cell.area_avg_fl_px2[channel_name] = area_avg_fl_px2.tolist()
+                    cell.vol_avg_fl_px3[channel_name] = vol_avg_fl_px3.tolist()
+    return fov_cells
+
+
+def autocorrelation(x):
+    xp = (x - np.mean(x)) / np.std(x)
+    result = np.correlate(xp, xp, mode="full")
+    return result[result.shape[0] // 2 :] / len(xp)
 
 
 def find_all_cell_intensities(
@@ -850,6 +799,7 @@ def find_all_cell_intensities(
     intensity_directory,
     seg_directory,
     channel_names: list[str] | str = "sub_c2",
+    seg_suffix="seg_otsu",
     apply_background_correction=False,
 ):
     """
@@ -858,25 +808,60 @@ def find_all_cell_intensities(
 
     Cells dict will be modified and returned.
     """
+    fov_cells = organize_cells_by_channel_new(cells)
     if isinstance(channel_names, list):
         for cname in channel_names:
+            print(cname)
             find_all_cell_intensities_helper(
-                cells,
+                fov_cells,
                 intensity_directory,
                 seg_directory,
                 cname,
+                seg_suffix=seg_suffix,
                 apply_background_correction=apply_background_correction,
             )
         return
     find_all_cell_intensities_helper(
-        cells,
+        fov_cells,
         intensity_directory,
         seg_directory,
         channel_names,
+        seg_suffix=seg_suffix,
         apply_background_correction=apply_background_correction,
     )
 
     return cells
+
+
+def get_long_lineages(all_cells: dict[str, Cell], depth=3):
+    def is_orphan(cell: Cell):
+        return cell.parent_id is None
+
+    def deep_enough(cell: Cell, depth=depth):
+        if depth == 0:
+            return True
+
+        if len(cell.daughter_ids) == 2:
+            return deep_enough(all_cells[cell.daughter_ids[0]], depth=depth - 1)
+        return False
+
+    orphan_cells = filter_cells(all_cells, is_orphan)
+    print(f"{len(orphan_cells)} lineages")
+
+    long_lineage_cells = filter_cells(orphan_cells, deep_enough)
+    print(f"{len(long_lineage_cells)} lineages of sufficient length")
+
+    def upper_lineage(cell: Cell, depth=depth):
+        if depth == 0:
+            return []
+        if cell.daughter_ids:
+            return [cell.id] + upper_lineage(
+                all_cells[cell.daughter_ids[0]], depth=depth - 1
+            )
+        return []
+
+    upper_lineages = map_cells(long_lineage_cells, upper_lineage)
+    return upper_lineages
 
 
 def find_last_daughter(cell, cells: Cells):
@@ -971,36 +956,6 @@ def find_continuous_lineages(cells: Cells, specs, t1=0, t2=1000):
     return continuous_lineages
 
 
-def cells2df(
-    cells_dict: dict[str, Cell],
-    columns=[
-        "fov",
-        "peak",
-        "birth_label",
-        "birth_time_idx",
-        "division_time_s",
-        "sb_px",
-        "sd_px",
-        "width_px",
-        "delta",
-        "elong_rate_per_hr",
-        "septum_position_px",
-    ],
-):
-    """
-    Take cell data (a dicionary of Cell objects) and return a dataframe.
-    """
-
-    # Make dataframe for plotting variables
-    cells_df = pd.DataFrame(
-        cells_dict, index="id"
-    ).transpose()  # must be transposed so data is in columns
-    cells_df = cells_df.sort_values(by=["fov", "peak", "birth_time", "birth_label"])
-    cells_df = cells_df[columns].apply(pd.to_numeric)
-
-    return cells_df
-
-
 def cells2dict(cells: Cells):
     """
     Take a dictionary of Cells and returns a dictionary of dictionaries
@@ -1043,45 +998,6 @@ def find_cells_born_before(cells, born_before=None):
         for cell_id, Cell in cells.items()
         if Cell.birth_time <= born_before
     }
-
-    return fCells
-
-
-def filter_by_stat(cells, center_stat="mean", std_distance=3):
-    """
-    Filters a dictionary of Cells by ensuring all of the 6 major parameters are
-    within some number of standard deviations away from either the mean or median
-    """
-
-    # Calculate stats.
-    Cells_df = cells2df(cells2dict(cells))
-    stats_columns = ["sb", "sd", "delta", "elong_rate", "tau", "septum_position"]
-    cell_stats = Cells_df[stats_columns].describe()
-
-    # set low and high bounds for each stat attribute
-    bounds = {}
-    for label in stats_columns:
-        low_bound = (
-            cell_stats[label][center_stat] - std_distance * cell_stats[label]["std"]
-        )
-        high_bound = (
-            cell_stats[label][center_stat] + std_distance * cell_stats[label]["std"]
-        )
-        bounds[label] = {"low": low_bound, "high": high_bound}
-
-    # add filtered cells to dict
-    fCells = {}  # dict to hold filtered cells
-
-    for cell_id, Cell in cells.items():
-        benchmark = 0  # this needs to equal 6, so it passes all tests
-
-        for label in stats_columns:
-            attribute = getattr(Cell, label)  # current value of this attribute for cell
-            if attribute > bounds[label]["low"] and attribute < bounds[label]["high"]:
-                benchmark += 1
-
-        if benchmark == 6:
-            fCells[cell_id] = cells[cell_id]
 
     return fCells
 
@@ -1140,6 +1056,13 @@ def binned_stat(x, y, statistic="mean", bin_edges="sturges", binmin=None):
 
 
 # %% Plotting functions
+
+
+def cell_growth_func():
+    """get rid of this."""
+    pass
+
+
 def plot_against_birth_time(cells: dict[str, Cell], fn):
     t_to_v = {}
     for cell_id, cell in cells.items():
@@ -1157,6 +1080,138 @@ def plot_against_birth_time(cells: dict[str, Cell], fn):
     return xs, np.array(ys)
 
 
+def nice_plot_distribution(
+    data, label, ax, bins=15, lw=1, center=True, sigma=3.5, **kwargs
+):
+    m, cv = (
+        data.mean(),
+        data.std() / data.mean(),
+    )
+    data = data.filter((data - m).abs() < m * cv * sigma)
+    if center:
+        data = data / m
+
+    plot_line_hist(
+        data, label=f"$\\mu={m:2.2f}$\nCV={cv:2.2f}", ax=ax, bins=bins, lw=lw, **kwargs
+    )
+    ax.set_xlabel(label)
+    ax.legend(handlelength=0, handletextpad=0)
+    plt.plot()
+
+
+def plot_adder(df: pl.DataFrame):
+    fig, ax = plt.subplots(4, 1, figsize=(4.5, 15), sharex=True)
+    birth_times = df["birth_time_idx"]
+    septum_position = df["septum_position_fraction"]
+    div = ~septum_position.is_null()
+
+    div = ~septum_position.is_null()
+    ax[0].hexbin(
+        birth_times.filter(div),
+        septum_position.filter(div),
+        mincnt=3,
+        gridsize=(60, 24),
+        extent=(birth_times.min(), birth_times.max(), 0, 1),
+    )
+    ax[0].set_ylabel(r"Septum position (fraction)")
+    ax[1].hexbin(
+        birth_times.filter(div),
+        df["lengths_um"].list.first().filter(div),
+        extent=(
+            birth_times.min(),
+            birth_times.max(),
+            0,
+            10,
+        ),
+        mincnt=3,
+        gridsize=(60, 24),
+    )
+    ax[1].set_ylabel(r"$S_b (\mu m)$")
+    ax[2].hexbin(
+        birth_times.filter(div),
+        df["division_length_um"].filter(div),
+        extent=(
+            birth_times.min(),
+            birth_times.max(),
+            0,
+            10,
+        ),
+        mincnt=3,
+        gridsize=(60, 24),
+    )
+    ax[2].set_ylabel(r"$S_d (\mu m)$")
+
+    ax[3].hexbin(
+        birth_times.filter(div),
+        df["delta_um"].filter(div),
+        extent=(
+            birth_times.min(),
+            birth_times.max(),
+            0,
+            10,
+        ),
+        mincnt=2,
+        gridsize=(60, 24),
+    )
+    ax[3].set_ylabel(r"$\Delta (\mu m)$")
+
+    ax[-1].set_xlabel("Birth time")
+    return fig, ax
+
+
+def plot_cell_distributions(
+    cells_df: pl.DataFrame,
+) -> tuple[mpl.figure.Figure, mpl.axes.Axes]:
+    fig, ax = plt.subplots(4, 2, tight_layout=True, figsize=(5, 7))
+    fig.suptitle("Distributions of common cell parameters", fontweight="semibold")
+    nice_plot_distribution(
+        cells_df["lengths_um"].list.first(),
+        r"$S_b / \langle S_b \rangle$ $(\mu m)$",
+        ax[0, 0],
+    )
+    nice_plot_distribution(
+        cells_df["division_length_um"].drop_nulls(),
+        r"$S_d / \langle S_d \rangle$ $(\mu m)$",
+        ax[1, 0],
+    )
+    nice_plot_distribution(
+        cells_df["delta_um"].drop_nulls(),
+        r"$\Delta / \langle \Delta \rangle$ $(\mu m)$",
+        ax[2, 0],
+    )
+    nice_plot_distribution(
+        cells_df["elong_rate_per_hr"].drop_nulls(),
+        r"$\lambda / \langle \lambda \rangle$ $(1/hr)$",
+        ax[2, 1],
+    )
+    nice_plot_distribution(
+        (cells_df["division_time_idx"] - cells_df["birth_time_idx"]).drop_nulls(),
+        r"$\tau$ / $\langle \tau \rangle$ (min)",
+        ax[1, 1],
+        bins=10,
+        center=False,
+    )
+    nice_plot_distribution(
+        cells_df["widths_um"].list.mean(),
+        r"widths / $\langle$ widths $\rangle$ ($\mu m$)",
+        ax[0, 1],
+        bins=20,
+    )
+
+    # gs = ax[0, 0].get_gridspec()
+    # ax[3, 0].remove()
+    # ax[3, 1].remove()
+    # big = fig.add_subplot(gs[3, :])
+    nice_plot_distribution(
+        cells_df["septum_position_fraction"].drop_nulls(),
+        r"septum position / $\langle septum pos \rangle$",
+        ax[3, 0],
+        bins=20,
+    )
+    return fig, ax
+    # ax[3, 0].set_axis_off()
+
+
 def adder_plot(cells: dict[str, Cell], crop: slice = None):
     """
     A common control plot.
@@ -1171,7 +1226,7 @@ def adder_plot(cells: dict[str, Cell], crop: slice = None):
 
     xs, ys = plot_against_birth_time(
         cells,
-        lambda cell: cell.division_length_px,
+        lambda cell: cell.division_length_um,
     )
     ax[0].scatter(xs[crop], ys[crop], marker=".")
     ax[0].set_ylim(bottom=0)
@@ -1179,7 +1234,7 @@ def adder_plot(cells: dict[str, Cell], crop: slice = None):
 
     xs, ys = plot_against_birth_time(
         cells,
-        lambda cell: cell.lengths_px[0],
+        lambda cell: cell.lengths_um[0],
     )
     ax[1].scatter(xs[crop], ys[crop], marker=".")
     ax[1].set_ylim(bottom=0)
@@ -1188,8 +1243,46 @@ def adder_plot(cells: dict[str, Cell], crop: slice = None):
     xs, ys = plot_against_birth_time(
         cells,
         lambda cell: (
-            (cell.division_length_px - cell.lengths_px[0])
-            if cell.division_length_px
+            (cell.division_length_um - cell.lengths_um[0])
+            if cell.division_length_um
+            else None
+        ),
+    )
+    ax[2].scatter(xs[crop], ys[crop], marker=".")
+    ax[2].set_ylim(bottom=0)
+    ax[2].set_ylabel("$S_b  - S_d$")
+    ax[-1].set_xlabel("Birth time")
+
+    plt.show()
+
+
+def adder_plot_df(cells_df: pl.DataFrame, crop: slice = None):
+    """
+    A common control plot.
+    Plots size at birth, size at division, and the difference between the two.
+    For good, physiological data, all three should be constant over the relevant range.
+    """
+    fig, ax = plt.subplots(
+        nrows=3, figsize=(6, 6), sharex="col", layout="constrained", sharey="col"
+    )
+
+    fig.suptitle("Cell length follows adder.", fontweight="semibold")
+
+    xs, ys = cells_df["birth_time_idx"], cells_df["division_length_um"]
+    ax[0].scatter(xs[crop], ys[crop], marker=".")
+    ax[0].set_ylim(bottom=0)
+    ax[0].set_ylabel("$S_d$")
+
+    xs, ys = cells_df["birth_time_idx"], cells_df["lengths_um"].list.first()
+    ax[1].scatter(xs[crop], ys[crop], marker=".")
+    ax[1].set_ylim(bottom=0)
+    ax[1].set_ylabel("$S_b$")
+
+    xs, ys = plot_against_birth_time(
+        cells,
+        lambda cell: (
+            (cell.division_length_um - cell.lengths_um[0])
+            if cell.division_length_um
             else None
         ),
     )
