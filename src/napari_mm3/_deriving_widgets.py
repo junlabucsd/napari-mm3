@@ -1,3 +1,4 @@
+import ast
 import json
 import pickle
 import re
@@ -5,7 +6,7 @@ import sys
 import time
 import traceback
 from datetime import datetime
-from enum import StrEnum
+from enum import Enum, StrEnum
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -555,9 +556,22 @@ def ez_serialize(f):
 
 
 def ez_deserialize(f: dict, ref: Any):
+    """Overwrite each attribute of ref with its value from an ez_serialize dict,
+    cast to the type of ref's current value."""
     for p, x in vars(ref).items():
         historic_value = f[p]
-        historic_value_cast = type(x)(historic_value)
+        if isinstance(x, Enum):
+            historic_value_cast = type(x)[historic_value.split(".")[1]]
+        elif isinstance(x, bool):
+            if historic_value not in ("True", "False"):
+                raise ValueError(f"Invalid bool for '{p}': {historic_value!r}")
+            historic_value_cast = historic_value == "True"
+        elif isinstance(x, FOVList):
+            historic_value_cast = FOVList(historic_value)
+        elif isinstance(x, list):
+            historic_value_cast = ast.literal_eval(historic_value)
+        else:
+            historic_value_cast = type(x)(historic_value)
         setattr(ref, p, historic_value_cast)
 
     return ref
@@ -895,7 +909,14 @@ class FOVList(list):
         super().__init__(real_list)
 
     def __str__(self):
-        return f"{min(self)}-{max(self)}"
+        """Compact range string parsed by range_string_to_indices, e.g. [1,2,3,5] -> '1-3,5'."""
+        runs = []
+        for fov in self:
+            if runs and fov == runs[-1][1] + 1:
+                runs[-1][1] = fov
+            else:
+                runs.append([fov, fov])
+        return ",".join(f"{a}" if a == b else f"{a}-{b}" for a, b in runs)
 
 
 class FOVChooser(Container):

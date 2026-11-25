@@ -246,7 +246,7 @@ class RunParams:
     distance_threshold: Annotated[int, {"min": 0}] = 2
     second_opening_size: Annotated[int, {"min": 0}] = 1
     min_object_size: Annotated[int, {"min": 0}] = 25
-    view_result: bool = True
+    view_result: bool = False
 
 
 def gen_default_run_params(in_paths: InPaths):

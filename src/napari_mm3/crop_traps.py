@@ -541,10 +541,6 @@ def worker(
     fov: int,
 ):
     image_series = df_files[df_files["fov"] == fov]
-    if len(image_series) == 0:
-        print(f"No TIFF files found for FOV {fov}.")
-        return
-
     image_series = image_series[
         (p.t_start <= image_series["time"]) & (image_series["time"] <= p.t_end)
     ]
@@ -607,10 +603,13 @@ def compile(in_paths: InPaths, p: RunParams, out_paths: OutPaths) -> None:
     """
     Given some TIFFs, identify any traps in the phase contrast channel and write out new TIFFs for each trap and channel.
     """
+    df_files = generate_tif_dataframe(in_paths.TIFF_dir)
+    missing_fovs = sorted(set(p.FOVs) - set(df_files["fov"]))
+    if missing_fovs:
+        raise ValueError(f"No TIFFs found for FOVs {missing_fovs} in {in_paths.TIFF_dir}")
+
     out_paths.analysis_dir.mkdir(exist_ok=True)
     out_paths.channel_dir.mkdir(exist_ok=True)
-
-    df_files = generate_tif_dataframe(in_paths.TIFF_dir)
     all_channels = {}
 
     temp_worker = partial(worker, df_files, p, out_paths)

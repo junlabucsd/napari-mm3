@@ -84,16 +84,18 @@ def get_nd2_times(data_path):
 
 def write_timetable(nd2f: nd2.ND2File, path: Path):
     timetable = {}
-    for event in nd2f.events():
+    max_fov = 0
+    for i, event in enumerate(nd2f.events()):
+        if "P Index" not in event:
+            continue
+        max_fov = max(max_fov, int(event["P Index"]) + 1)
+    for i, event in enumerate(nd2f.events()):
+        print(event)
         if "P Index" not in event:
             continue
         timestamp = float(int(event["Time [s]"]))
         fov_idx = int(event["P Index"]) + 1
-        try:
-            t_idx = event["T Index"] + 1
-        except KeyError:
-            t_idx = 0
-        t_idx = int(t_idx)
+        t_idx = event["T Index"]
         if fov_idx not in timetable:
             timetable[fov_idx] = {t_idx: timestamp}
         else:

@@ -7,7 +7,6 @@ from typing import Annotated
 
 import napari
 import numpy as np
-import six
 import tensorflow as tf
 import tifffile as tiff
 from keras import backend as K
@@ -30,7 +29,7 @@ from ._deriving_widgets import (
     load_specs,
     load_tiff,
 )
-from .utils import TIFF_FORMAT_PEAK
+from .utils import TIFF_FORMAT_PEAK, YXImage
 
 
 # loss functions for model
@@ -361,46 +360,38 @@ def segment_fov_unet(
     # load segmentation parameters
     unet_shape = (trained_model_image_height, trained_model_image_width)
 
-    ### determine stitching of images.
-    # need channel shape, specifically the width. load first for example
-    # this assumes that all channels are the same size for this FOV, which they should
-    for peak_id, spec in six.iteritems(specs[fov_id]):
-        if spec == 1:
-            break  # just break out with the current peak_id
-
     # dermine how many channels we have to analyze for this FOV
     ana_peak_ids = []
-    for peak_id, spec in six.iteritems(specs[fov_id]):
+    for peak_id, spec in specs[fov_id].items():
         if spec == 1:
             ana_peak_ids.append(peak_id)
     ana_peak_ids.sort()  # sort for repeatability
 
-    segment_cells_unet(
-        ana_peak_ids,
-        fov_id,
-        unet_shape,
-        model,
-        experiment_name,
-        phase_plane,
-        channels_dir,
-        seg_dir,
-        seg_img,
-        batch_size,
-        cell_class_threshold,
-        min_object_size,
-        num_analyzers,
-        normalize_to_one,
-        view_result,
-    )
+    for peak_id in ana_peak_ids:
+        segment_cells_unet(
+            fov_id,
+            peak_id,
+            unet_shape,
+            model,
+            experiment_name,
+            phase_plane,
+            channels_dir,
+            seg_dir,
+            seg_img,
+            batch_size,
+            cell_class_threshold,
+            min_object_size,
+            num_analyzers,
+            normalize_to_one,
+            view_result,
+        )
 
     information("Finished segmentation for FOV {}.".format(fov_id))
 
-    return
-
 
 def segment_cells_unet(
-    ana_peak_ids: list,
     fov_id: int,
+    peak_id: int,
     unet_shape: tuple,
     model: keras.Model,
     experiment_name: str,
@@ -419,42 +410,43 @@ def segment_cells_unet(
     Segments cells using U-net model, filtering by a threshold a mininimum object size.
 
     """
-    for peak_id in ana_peak_ids:
-        information("Segmenting peak {}.".format(peak_id))
+    information("Segmenting peak {}.".format(peak_id))
 
-        img_stack_filename = TIFF_FORMAT_PEAK % (
-            experiment_name,
-            fov_id,
-            peak_id,
-            phase_plane,
-        )
-        img_stack = load_tiff(channels_dir / img_stack_filename)
+    img_stack_filename = TIFF_FORMAT_PEAK % (
+        experiment_name,
+        fov_id,
+        peak_id,
+        phase_plane,
+    )
+    img_stack = load_tiff(channels_dir / img_stack_filename)
 
-        img_height = img_stack.shape[1]
-        img_width = img_stack.shape[2]
+    img_height = img_stack.shape[1]
+    img_width = img_stack.shape[2]
 
-        pad_dict = get_pad_distances(unet_shape, img_height, img_width)
+    pad_dict = get_pad_distances(unet_shape, img_height, img_width)
 
-        # do the segmentation
-        predictions = segment_peak_unet(
-            img_stack,
-            unet_shape,
-            pad_dict,
-            model,
-            batch_size,
-            num_analyzers,
-            normalize_to_one,
-        )
+    # do the segmentation
+    predictions = segment_peak_unet(
+        img_stack,
+        unet_shape,
+        pad_dict,
+        model,
+        batch_size,
+        num_analyzers,
+        normalize_to_one,
+    )
 
-        # binarized and label
-        segmented_imgs = binarize_and_label(
-            predictions,
-            cellClassThreshold=cell_class_threshold,
-            min_object_size=min_object_size,
-        )
+    # binarized and label
+    segmented_imgs = binarize_and_label(
+        predictions,
+        cellClassThreshold=cell_class_threshold,
+        min_object_size=min_object_size,
+    )
 
-        if display_result:
-            viewer = napari.current_viewer()
+    if display_result:
+        viewer = napari.current_viewer()
+
+        if viewer is not None:
             viewer.grid.enabled = True
             viewer.grid.shape = (-1, 20)
 
@@ -464,11 +456,50 @@ def segment_cells_unet(
                 visible=True,
             )
 
-        # should be 8bit
-        segmented_imgs = segmented_imgs.astype("uint8")
+    # should be 8bit
+    segmented_imgs = segmented_imgs.astype("uint8")
 
-        # save the segmented images
-        save_out(experiment_name, seg_img, seg_dir, segmented_imgs, fov_id, peak_id)
+    # save the segmented images
+    save_out(experiment_name, seg_img, seg_dir, segmented_imgs, fov_id, peak_id)
+
+
+def segment_image(
+    image: YXImage,
+    unet_shape: tuple,
+    model: keras.Model,
+    batch_size: int,
+    cell_class_threshold: float,
+    min_object_size: int,
+    num_analyzers: int,
+    normalize_to_one: bool,
+) -> YXImage:
+    img_stack = image[np.newaxis, ...]
+    img_height, img_width = img_stack.shape[1], img_stack.shape[2]
+
+    pad_dict = get_pad_distances(unet_shape, img_height, img_width)
+
+    # do the segmentation
+    predictions = segment_peak_unet(
+        img_stack,
+        unet_shape,
+        pad_dict,
+        model,
+        batch_size,
+        num_analyzers,
+        normalize_to_one,
+    )
+
+    # binarized and label
+    segmented_imgs = binarize_and_label(
+        predictions,
+        cellClassThreshold=cell_class_threshold,
+        min_object_size=min_object_size,
+    )
+
+    # should be 8bit (not more than 256 cells...)
+    segmented_imgs = segmented_imgs.astype("uint8")
+
+    return segmented_imgs
 
 
 def segment_peak_unet(
@@ -541,7 +572,7 @@ class RunParams:
     model_source: Annotated[str, {"choices": ["Pixelwise weighted", "Unweighted"]}] = (
         "Pixelwise weighted"
     )
-    view_result: bool = True
+    view_result: bool = False
 
 
 def gen_default_run_params(in_files: InPaths):

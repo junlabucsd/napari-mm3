@@ -5,7 +5,6 @@ import pickle
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from types import FunctionType
 from typing import Any
 
 import matplotlib as mpl
@@ -47,7 +46,7 @@ class Cell:
     pxl2um: float
     birth_label: int
     parent_id: str | None
-    time_idxs: list[int]
+    time_idxs: list[int]  # 0-indexed
     abs_times_s: list[float]
     birth_time_idx: int
     labels: list[int]
@@ -88,9 +87,9 @@ Cells = dict[str, Cell]
 def construct_cell(
     cell_id: str,
     pxl2um: float,
-    time_table: dict[int, dict[int, float]],
+    time_table: dict[int, dict[int, float]],  # should be 0-indexed.
     regions: list[RegionProperties],
-    times: list[int],
+    time_idxs: list[int],
     parent_id: str | None,
     daughters: list[Cell] = [],
 ):
@@ -98,7 +97,6 @@ def construct_cell(
     Could be done with a class method but it's not worth it.
     """
     fov = int(cell_id.split("f")[1].split("p")[0])
-    times = [t + 1 for t in times]
 
     def orient(region: RegionProperties):
         if region.orientation > 0:
@@ -116,7 +114,7 @@ def construct_cell(
     cell_caps = (4 / 3) * np.pi * (widths_um / 2) ** 3
     volumes_um3 = cell_cylinder + cell_caps
 
-    abs_times_s = [time_table[fov][t - 1] for t in times]
+    abs_times_s = [time_table[fov][t] for t in time_idxs]
     complete = False
 
     if len(daughters) == 2:
@@ -131,8 +129,8 @@ def construct_cell(
         # needs to be refactored
         sd_um = daughter1.lengths_um[0] + daughter2.lengths_um[0]
         delta_um = sd_um - sb_um
-        division_time = daughter1.birth_time_idx
-        abs_division_time_s = time_table[fov][division_time - 1]
+        division_time_idx = daughter1.birth_time_idx
+        abs_division_time_s = time_table[fov][division_time_idx]
         division_length_um = daughter1.lengths_um[0] + daughter2.lengths_um[0]
         division_width_um = (daughter1.widths_um[0] + daughter2.widths_um[0]) / 2
         septum_position = daughter1.lengths_um[0] / (
@@ -140,7 +138,7 @@ def construct_cell(
         )
 
         elong_rate = None
-        if len(times) > 1:
+        if len(time_idxs) > 1:
             # calculate the average growth rate
             try:
                 rel_times_hr = (
@@ -163,9 +161,9 @@ def construct_cell(
         pxl2um=pxl2um,
         peak=int(cell_id.split("p")[1].split("t")[0]),
         birth_label=regions[0].label,
-        time_idxs=times,
+        time_idxs=time_idxs,
         abs_times_s=abs_times_s,
-        birth_time_idx=times[0],
+        birth_time_idx=time_idxs[0],
         labels=[r.label for r in regions],
         bboxes_px=[r.bbox for r in regions],
         orientations_rad=[orient(r) for r in regions],
@@ -176,7 +174,7 @@ def construct_cell(
         volumes_um3=volumes_um3,
         # only for complete cells
         daughter_ids=[daughter.id for daughter in daughters] if complete else None,
-        division_time_idx=division_time if complete else None,
+        division_time_idx=division_time_idx if complete else None,
         abs_division_time_s=abs_division_time_s if complete else None,
         elong_rate_per_hr=elong_rate if complete else None,
         delta_um=delta_um if complete else None,
@@ -456,32 +454,25 @@ def feretdiameter(region):
     # pt_L1 = r_coords[np.argmin([np.sqrt(np.power(Pt[0]-L1_pt[0],2) + np.power(Pt[1]-L1_pt[1],2)) for Pt in r_coords])]
     # pt_L2 = r_coords[np.argmin([np.sqrt(np.power(Pt[0]-L2_pt[0],2) + np.power(Pt[1]-L2_pt[1],2)) for Pt in r_coords])]
 
-    try:
-        pt_L1 = L1_coords[
-            np.argmin(
-                [
-                    np.sqrt(
-                        np.power(Pt[0] - L1_pt[0], 2) + np.power(Pt[1] - L1_pt[1], 2)
-                    )
-                    for Pt in L1_coords
-                ]
-            )
-        ]
-        pt_L2 = L2_coords[
-            np.argmin(
-                [
-                    np.sqrt(
-                        np.power(Pt[0] - L2_pt[0], 2) + np.power(Pt[1] - L2_pt[1], 2)
-                    )
-                    for Pt in L2_coords
-                ]
-            )
-        ]
-        length = np.sqrt(
-            np.power(pt_L1[0] - pt_L2[0], 2) + np.power(pt_L1[1] - pt_L2[1], 2)
+    pt_L1 = L1_coords[
+        np.argmin(
+            [
+                np.sqrt(np.power(Pt[0] - L1_pt[0], 2) + np.power(Pt[1] - L1_pt[1], 2))
+                for Pt in L1_coords
+            ]
         )
-    except ValueError:
-        length = None
+    ]
+    pt_L2 = L2_coords[
+        np.argmin(
+            [
+                np.sqrt(np.power(Pt[0] - L2_pt[0], 2) + np.power(Pt[1] - L2_pt[1], 2))
+                for Pt in L2_coords
+            ]
+        )
+    ]
+    length = np.sqrt(
+        np.power(pt_L1[0] - pt_L2[0], 2) + np.power(pt_L1[1] - pt_L2[1], 2)
+    )
 
     #####################
     # calculate cell width
@@ -1081,7 +1072,16 @@ def plot_against_birth_time(cells: dict[str, Cell], fn):
 
 
 def nice_plot_distribution(
-    data, label, ax, bins=15, lw=1, center=True, sigma=3.5, **kwargs
+    data,
+    x_label,
+    ax,
+    bins=15,
+    lw=1,
+    center=True,
+    sigma=3.5,
+    density=True,
+    label=None,
+    **kwargs,
 ):
     m, cv = (
         data.mean(),
@@ -1091,12 +1091,20 @@ def nice_plot_distribution(
     if center:
         data = data / m
 
+    if label is None:
+        label = f"$\\mu={m:2.2f}$\nCV={cv:2.2f}"
+
     plot_line_hist(
-        data, label=f"$\\mu={m:2.2f}$\nCV={cv:2.2f}", ax=ax, bins=bins, lw=lw, **kwargs
+        data,
+        label=label,
+        density=density,
+        ax=ax,
+        bins=bins,
+        lw=lw,
+        **kwargs,
     )
-    ax.set_xlabel(label)
+    ax.set_xlabel(x_label)
     ax.legend(handlelength=0, handletextpad=0)
-    plt.plot()
 
 
 def plot_adder(df: pl.DataFrame):
@@ -1161,28 +1169,36 @@ def plot_adder(df: pl.DataFrame):
 
 def plot_cell_distributions(
     cells_df: pl.DataFrame,
+    ax=None,
+    density=False,
 ) -> tuple[mpl.figure.Figure, mpl.axes.Axes]:
-    fig, ax = plt.subplots(4, 2, tight_layout=True, figsize=(5, 7))
-    fig.suptitle("Distributions of common cell parameters", fontweight="semibold")
+    if ax is None:
+        fig, ax = plt.subplots(4, 2, tight_layout=True, figsize=(5, 7))
+
+        fig.suptitle("Distributions of common cell parameters", fontweight="semibold")
     nice_plot_distribution(
         cells_df["lengths_um"].list.first(),
         r"$S_b / \langle S_b \rangle$ $(\mu m)$",
         ax[0, 0],
+        density=density,
     )
     nice_plot_distribution(
         cells_df["division_length_um"].drop_nulls(),
         r"$S_d / \langle S_d \rangle$ $(\mu m)$",
         ax[1, 0],
+        density=density,
     )
     nice_plot_distribution(
         cells_df["delta_um"].drop_nulls(),
         r"$\Delta / \langle \Delta \rangle$ $(\mu m)$",
         ax[2, 0],
+        density=density,
     )
     nice_plot_distribution(
         cells_df["elong_rate_per_hr"].drop_nulls(),
         r"$\lambda / \langle \lambda \rangle$ $(1/hr)$",
         ax[2, 1],
+        density=density,
     )
     nice_plot_distribution(
         (cells_df["division_time_idx"] - cells_df["birth_time_idx"]).drop_nulls(),
@@ -1190,12 +1206,14 @@ def plot_cell_distributions(
         ax[1, 1],
         bins=10,
         center=False,
+        density=density,
     )
     nice_plot_distribution(
         cells_df["widths_um"].list.mean(),
         r"widths / $\langle$ widths $\rangle$ ($\mu m$)",
         ax[0, 1],
         bins=20,
+        density=density,
     )
 
     # gs = ax[0, 0].get_gridspec()
@@ -1207,8 +1225,9 @@ def plot_cell_distributions(
         r"septum position / $\langle septum pos \rangle$",
         ax[3, 0],
         bins=20,
+        density=density,
     )
-    return fig, ax
+    return ax
     # ax[3, 0].set_axis_off()
 
 

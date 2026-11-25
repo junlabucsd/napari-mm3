@@ -17,8 +17,6 @@ from skimage import io
 from skimage.measure import regionprops
 from skimage.measure._regionprops import RegionProperties
 
-from napari_mm3.live_mode import TYXImage
-
 from ._deriving_widgets import (
     FOVList,
     MM3Container2,
@@ -36,6 +34,9 @@ from .utils import (
     find_complete_cells,
     write_cells_to_json,
 )
+
+type TYXImage = np.ndarray
+type YXImage = np.ndarray
 
 CHANNEL_CELL_GRAPH = "%s_track_xy%03d_p%04d.pickle"
 
@@ -935,13 +936,17 @@ class Track(MM3Container2):
     def get_cur_fov_and_peak(self):
         specs = load_specs(self.in_paths.specs_path)
         cur_fov = self.run_params.fovs[self.cur_fov_idx]
-        cur_peak = [key for key in specs[cur_fov] if specs[cur_fov][key] == 1][
-            self.cur_peak_idx
-        ]
+        filtered_specs = [key for key in specs[cur_fov] if specs[cur_fov][key] == 1]
+        if not filtered_specs:
+            return None, None
+        cur_peak = filtered_specs[self.cur_peak_idx]
         return cur_fov, cur_peak
 
     def load_cur_pc(self):
         cur_fov, cur_peak = self.get_cur_fov_and_peak()
+        if (cur_fov is None) or (cur_peak is None):
+            return None
+
         fname = TIFF_FORMAT_PEAK % ("", cur_fov, cur_peak, "c1")
         return load_tiff(self.in_paths.channels_dir / fname)
 
@@ -957,6 +962,8 @@ class Track(MM3Container2):
         track_params = TrackParams(self.run_params)
         # # there should really be a way of doing this sans side effects...
         pc = self.load_cur_pc()
+        if pc is None:
+            return
         width = pc.shape[-1]
         seg = self.load_cur_seg()
 

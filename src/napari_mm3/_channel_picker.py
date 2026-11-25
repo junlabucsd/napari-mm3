@@ -3,6 +3,7 @@ import pathlib
 import pickle
 import re
 from dataclasses import dataclass
+from multiprocessing import Pool
 from pathlib import Path
 
 import napari
@@ -10,6 +11,7 @@ import numpy as np
 import tifffile as tiff
 import yaml
 from napari import Viewer, layers
+from skimage.feature import match_template
 
 from ._deriving_widgets import (
     FOVChooserSingle,
@@ -19,8 +21,13 @@ from ._deriving_widgets import (
     get_valid_fovs_folder,
     get_valid_planes,
     information,
+    load_tiff,
     warning,
 )
+
+TIFF_FORMAT_PEAK = "%s_xy%03d_p%04d_%s.tif"
+TIFF_FORMAT_NO_PEAK = "%s_xy%03d_%s.tif"
+TIFF_FORMAT_PEAK_NO_SUFFIX = "%s_xy%03d_p%04d.tif"
 
 TRANSLUCENT_RED = np.array([1.0, 0.0, 0.0, 0.25])
 TRANSLUCENT_GREEN = np.array([0.0, 1.0, 0.0, 0.25])
@@ -142,6 +149,114 @@ def load_fov(image_directory: pathlib.Path, fov_id: int) -> np.ndarray:
     return np.array(image_fov_stack)
 
 
+'''
+def channel_xcorr(img_path: Path, pad_size) -> list:
+    """
+    Function calculates the cross correlation of images in a
+    stack to the first image in the stack.
+    The very first value should be all 1s.
+
+
+    Returns
+    -------
+    xcorr_array: list
+        array of cross correlations over time
+    """
+
+    number_of_images = 20
+    # switch postfix to c1/c2/c3 auto??
+    image_data = load_tiff(img_path)
+
+    if image_data.shape[0] > number_of_images:
+        spacing = int(image_data.shape[0] / number_of_images)
+        image_data = image_data[::spacing, :, :]
+        if image_data.shape[0] > number_of_images:
+            image_data = image_data[:number_of_images, :, :]
+
+    first_img = np.pad(image_data[0, :, :], pad_size, mode="reflect")
+
+    xcorr_array = []
+    for img in image_data:
+        xcorr_array.append(np.max(match_template(first_img, img)))
+
+    return xcorr_array
+
+def compute_xcorr(
+    analysis_dir: Path,
+    experiment_name: str,
+    phase_plane: str,
+    channel_masks: dict,  # Trap locations relative to FOV
+    user_spec_fovs: list,  # user specified fovs
+    num_analyzers: int,
+    alignment_pad: int,
+) -> dict:
+    """
+    Compute time autocorrelation for each channel
+    """
+
+    crosscorrs = {}
+
+    for fov_id in user_spec_fovs:
+        crosscorrs[fov_id] = {}
+        pool = Pool(num_analyzers)
+
+        for peak_id in sorted(channel_masks[fov_id].keys()):
+            print(
+                f"Calculating cross correlations for fov {fov_id + 1} and peak {peak_id}",
+                end="\r",
+            )
+            # currently broken:
+            # channel_xcorr(ana_dir, experiment_name, fov_id: int, peak_id: int, phase_plane, pad_size) -> list:
+            img_filename = TIFF_FORMAT_PEAK % (
+                experiment_name,
+                fov_id,
+                peak_id,
+                phase_plane,
+            )
+            img_path = analysis_dir / "channels" / img_filename
+            crosscorrs[fov_id][peak_id] = pool.apply_async(
+                channel_xcorr, args=(img_path, alignment_pad)
+            )
+
+        information("Waiting for cross correlation pool to finish for FOV %d." % fov_id)
+
+        pool.close()  # tells the process nothing more will be added.
+        pool.join()  # blocks script until everything has been processed and workers exit
+
+        information("Finished cross correlations for FOV %d." % fov_id)
+
+    for fov_id, peaks in crosscorrs.items():
+        for peak_id, result in peaks.items():
+            if result.successful():
+                crosscorrs[fov_id][peak_id] = {
+                    "ccs": result.get(),
+                    "cc_avg": np.average(result.get()),
+                }
+
+            else:
+                crosscorrs[fov_id][peak_id] = False
+
+    #    pickle.dump(crosscorrs, xcorrs_file, protocol=pickle.HIGHEST_PROTOCOL)
+    json_crosscorrs = {}
+    for fov, fov_val in crosscorrs.items():
+        json_crosscorrs[str(fov)] = {}
+        for peak, peak_val in fov_val.items():
+            json_crosscorrs[str(fov)][str(peak)] = {}
+            json_crosscorrs[str(fov)][str(peak)]["cc_avg"] = float(peak_val["cc_avg"])
+            json_crosscorrs[str(fov)][str(peak)]["ccs"] = list(
+                map(float, peak_val["ccs"])
+            )
+
+    with open(analysis_dir / "crosscorrs.json", "w") as xcorrs_file:
+        json.dump(json_crosscorrs, xcorrs_file, indent=4)
+
+    with open(analysis_dir / "crosscorrs.pkl", "wb") as xcorrs_file:
+        pickle.dump(crosscorrs, xcorrs_file, protocol=pickle.HIGHEST_PROTOCOL)
+
+    return crosscorrs
+'''
+
+
 def load_crosscorrs(
     analysis_directory: pathlib.Path, fov_id: int | None = None
 ) -> dict:
@@ -159,21 +274,20 @@ def load_crosscorrs(
         The crosscorrelations dictionary.
     """
     information("Getting crosscorrs")
-    try:
-        with (analysis_directory / "crosscorrs.json").open() as data:
-            cross_corrs_str = json.load(data)
-            cross_corrs = {}
-            for fov in cross_corrs_str:
-                cross_corrs[int(fov)] = {}
-                for peak in cross_corrs_str[fov]:
-                    cross_corrs[int(fov)][int(peak)] = cross_corrs_str[fov][peak]
-            if fov_id is None:
-                return cross_corrs
-    except FileNotFoundError:
-        with (analysis_directory / "crosscorrs.pkl").open("rb") as data:
-            cross_corrs = pickle.load(data)
-            if fov_id is None:
-                return cross_corrs
+    crosscorrs_path = analysis_directory / "crosscorrs.json"
+    if not crosscorrs_path.exists():
+        raise FileNotFoundError(
+            f"crosscorrs.json not found in {analysis_directory}; it is produced by crop traps (CropTraps)."
+        )
+    with crosscorrs_path.open() as data:
+        cross_corrs_str = json.load(data)
+        cross_corrs = {}
+        for fov in cross_corrs_str:
+            cross_corrs[int(fov)] = {}
+            for peak in cross_corrs_str[fov]:
+                cross_corrs[int(fov)][int(peak)] = cross_corrs_str[fov][peak]
+        if fov_id is None:
+            return cross_corrs
 
     fov_crosscorrs = cross_corrs[fov_id]
     average_crosscorrs = {
