@@ -29,9 +29,6 @@ contributions:
   - id: napari-mm3.ChannelPicker
     title: Sort channels
     python_name: napari_mm3._channel_picker:ChannelPicker
-  - id: napari-mm3.Colors
-    title: Analyze fluorescence images
-    python_name: napari_mm3._colors:Colors
   - id: napari-mm3.Foci
     title: Detect and track foci
     python_name: napari_mm3._foci:Foci
@@ -68,9 +65,6 @@ contributions:
     autogenerate: False
   - command: napari-mm3.TrainUnet
     display_name: TrainUnet
-    autogenerate: False
-  - command: napari-mm3.Colors
-    display_name: Colors
     autogenerate: False
   - command: napari-mm3.Foci
     display_name: Foci
