@@ -75,11 +75,10 @@ class RunParams:
     analyze_all: Annotated[
         bool,
         {
-            "tooltip": "Perform subtraction on all challenge. 'fluorescence mode' is ignored. Instead,"
+            "tooltip": "Perform subtraction on all channels. 'fluorescence mode' is ignored. Instead,"
             "\n'subtraction_plane' will use phase subtraction, all other planes will use fluorescence subtraction."
         },
     ] = True
-    available_channels = None
     preview = None
 
 
@@ -99,7 +98,6 @@ def gen_default_run_params(in_files: InPaths):
         params.__annotations__["subtraction_plane"] = Annotated[
             str, {"choices": channels}
         ]
-        params.available_channels = channels
         return params
     except FileNotFoundError:
         raise FileNotFoundError("TIFF folder not found")
@@ -508,8 +506,14 @@ def average_empties_stack(
     return True
 
 
-def subtract(in_paths: InPaths, run_params: RunParams, out_paths: OutPaths):
-    """subtract averages empty channels and then subtracts them from channels with cells"""
+def subtract_plane(
+    in_paths: InPaths,
+    run_params: RunParams,
+    out_paths: OutPaths,
+    plane: str,
+    mode: SubtractMode,
+):
+    """Average empty channels of one plane and subtract them from that plane's cell-containing channels."""
     user_spec_fovs = set(run_params.FOVs)
 
     in_paths.empty_folder.mkdir(exist_ok=True)
@@ -527,11 +531,7 @@ def subtract(in_paths: InPaths, run_params: RunParams, out_paths: OutPaths):
     # determine if we are doing fluorescence or phase subtraction, and set flags
     align = True
 
-    information(
-        "Calculating averaged empties for channel {}.".format(
-            run_params.subtraction_plane
-        )
-    )
+    information("Calculating averaged empties for channel {}.".format(plane))
 
     need_empty = []  # list holds fov_ids of fov's that did not have empties
     for fov_id in fov_id_list:
@@ -543,7 +543,7 @@ def subtract(in_paths: InPaths, run_params: RunParams, out_paths: OutPaths):
             fov_id,
             specs,
             run_params.alignment_pad,
-            color=run_params.subtraction_plane,
+            color=plane,
             align=align,
         )
         # add to list for FOVs that need to be given empties from other FOVs
@@ -565,13 +565,11 @@ def subtract(in_paths: InPaths, run_params: RunParams, out_paths: OutPaths):
             out_paths.experiment_name,
             from_fov,
             fov_id,
-            color=run_params.subtraction_plane,
+            color=plane,
         )
 
     ### Subtract ###########
-    information(
-        "Subtracting channels for channel {}.".format(run_params.subtraction_plane)
-    )
+    information("Subtracting channels for channel {}.".format(plane))
     temp_worker = partial(
         subtract_fov_stack,
         in_paths.empty_folder,
@@ -579,8 +577,8 @@ def subtract(in_paths: InPaths, run_params: RunParams, out_paths: OutPaths):
         specs,
         out_paths,
         run_params.alignment_pad,
-        run_params.subtraction_plane,
-        run_params.subtract_mode,
+        plane,
+        mode,
     )
 
     with cf.ThreadPoolExecutor(max_workers=run_params.num_analyzers) as executor:
@@ -588,12 +586,34 @@ def subtract(in_paths: InPaths, run_params: RunParams, out_paths: OutPaths):
         for fov, chans in progress(
             zip(fov_id_list, it),
             total=len(fov_id_list),
-            desc=f"Processing channel {run_params.subtraction_plane}",
+            desc=f"Processing channel {plane}",
         ):
             print(f"Finished {fov}", end="\r")
         print("Finished analysis of all FOVs.")
 
     information("Finished subtraction.")
+
+
+def subtract(in_paths: InPaths, run_params: RunParams, out_paths: OutPaths):
+    """Background-subtract run_params.subtraction_plane with run_params.subtract_mode.
+    With analyze_all, subtract every plane in the channels folder instead:
+    subtraction_plane with phase mode, all other planes with fluorescence mode."""
+    if not run_params.analyze_all:
+        subtract_plane(
+            in_paths,
+            run_params,
+            out_paths,
+            run_params.subtraction_plane,
+            run_params.subtract_mode,
+        )
+        return
+
+    for plane in get_valid_planes_channel_folder(in_paths.channels_folder):
+        if plane == run_params.subtraction_plane:
+            mode = SubtractMode.PHASE
+        else:
+            mode = SubtractMode.FLUORESCENCE
+        subtract_plane(in_paths, run_params, out_paths, plane, mode)
 
 
 def subtract_live(
@@ -631,18 +651,7 @@ class SubtractBackground(MM3Container2):
             self.regen_widgets()
 
     def run(self):
-        if not self.run_params.analyze_all:
-            subtract(self.in_paths, self.run_params, self.out_paths)
-            return
-
-        old_subtraction_plane = self.run_params.subtraction_plane
-        for c in self.run_params.available_channels:
-            self.run_params.subtraction_plane = c
-            if c == old_subtraction_plane:
-                self.run_params.subtract_mode = SubtractMode.PHASE
-            else:
-                self.run_params.subtract_mode = SubtractMode.FLUORESCENCE
-            subtract(self.in_paths, self.run_params, self.out_paths)
+        subtract(self.in_paths, self.run_params, self.out_paths)
 
 
 if __name__ == "__main__":
