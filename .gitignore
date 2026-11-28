@@ -85,3 +85,7 @@ venv/
 **/_version.py
 ./conda
 .github/agents/test.md.agent.md
+
+# regression test data and outputs
+tests/data
+tests/last_run
