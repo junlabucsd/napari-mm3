@@ -1,18 +1,9 @@
 """Segment mother-machine traps with the fine-tuned Omnipose model.
 
-Reads raw phase stacks from `analysis/channels` (the images the model was trained on,
-not the background-subtracted ones) and writes one (T, Y, X) uint16 label stack per
-trap to `analysis/segmented/<exp>_xyFFF_pPPPP_seg_omnipose.tif`.
-
-Omnipose is an optional dependency: `pip install napari-mm3[omnipose]`. The settings
-below are the ones the model was validated with during training.
-
-Traps are segmented in parallel, one single-threaded worker process per trap at a
-time. Omnipose keeps only about two cores busy on a single trap, so many traps at once
-use the machine far better than threads inside one trap.
-
-Example usage, from the experiment folder:
-    python -m napari_mm3.segment_omnipose --phase-plane c1 --fov-list 1-3
+Needs the omnipose extra: `pip install napari-mm3[omnipose]`.
+Reads: raw phase stacks in analysis/channels (not the background-subtracted ones).
+Writes: one (T, Y, X) uint16 label stack per trap.
+Output names: analysis/segmented/<exp>_xyFFF_pPPPP_seg_omnipose.tif
 """
 
 import argparse
@@ -38,6 +29,8 @@ from ._deriving_widgets import (
 )
 from .utils import TIFF_FORMAT_PEAK, TYXImage, TYXLabels
 
+# torch and omnipose are imported only inside the pool workers, never in the calling
+# process (napari), so their thread settings and logging changes stay out of it.
 if TYPE_CHECKING:
     from cellpose_omni.models import CellposeModel
 
@@ -84,7 +77,6 @@ class RunParams:
 
 
 def gen_default_run_params(in_paths: InPaths) -> RunParams:
-    """Default RunParams: every FOV and the first plane in the channels folder."""
     all_fovs = get_valid_fovs_folder(in_paths.channel_folder)
     planes = get_valid_planes(in_paths.channel_folder)
     params = RunParams(FOVs=FOVList(all_fovs), phase_plane=planes[0])
@@ -160,23 +152,17 @@ def segment_stack(
     return label_stack.astype(np.uint16)
 
 
-# Each pool worker holds its own model, loaded once by `_init_worker`. A module global
-# is the way to hand state to the functions a Pool runs, which can only take arguments
-# that are cheap to pickle per task.
+# Set in each worker by `_init_worker`; None in the main process.
 _worker_model: "CellposeModel | None" = None
-# Keeps the worker's BLAS/OpenMP thread limit in force for the life of the process.
-_worker_thread_limit = None
 
 
 def _init_worker(model_file: Path, backend: TorchBackend) -> None:
     """Pool initializer: load the model in this worker and make it single-threaded."""
-    global _worker_model, _worker_thread_limit
-    # numcodecs (imported by omnipose's image readers) creates a lock at import time
-    # with the default start method. Under spawn that lock is a named semaphore
-    # registered with the resource tracker, and a worker that crashes later in its
-    # imports leaves it behind, which prints a "leaked semaphore" warning at exit.
-    # A fork-context lock is unlinked as soon as it is created, so import it under
-    # fork. Nothing else in the worker starts processes, so the switch is harmless.
+    global _worker_model
+    # Workaround: numcodecs creates a lock when imported. Under spawn that lock is a
+    # named semaphore, and a worker that later crashes (seen on macOS 13) leaves it
+    # behind, so a "leaked semaphore" warning appears at exit. Under fork the lock is
+    # unlinked at once.
     multiprocessing.set_start_method("fork", force=True)
     try:
         import numcodecs.blosc  # noqa: F401
@@ -190,7 +176,7 @@ def _init_worker(model_file: Path, backend: TorchBackend) -> None:
     # Set after loading, since importing omnipose changes the thread settings. Whole
     # traps run in parallel, so each worker must stay on one core.
     torch.set_num_threads(1)
-    _worker_thread_limit = threadpool_limits(1)
+    threadpool_limits(1)
 
 
 def segment_in_worker(task: tuple[TYXImage, float, float]) -> TYXLabels:
@@ -214,13 +200,10 @@ def start_omnipose_workers(
 ) -> Pool:
     """Start `num_workers` single-threaded worker processes, each with its own model.
 
-    Returns at once; the workers spawn, import torch and omnipose and load the model in
-    the background, so the first task waits for that (about 6 s for one worker, about
-    12 s for 20). Only the workers import torch and omnipose, so the calling process
-    (napari) is left untouched. The caller owns the pool and must shut it down: call
-    `close()` then `join()` so the workers exit normally (a `with` block alone
-    terminates them, which leaks semaphores). Raises ImportError if the omnipose extra
-    is not installed.
+    Returns at once; the workers load the model in the background, so the first task
+    waits for that. Shut the pool down with `close()` then `join()`: a bare `with`
+    block terminates the workers, which leaks semaphores. Raises ImportError if the
+    omnipose extra is missing.
     """
     if importlib.util.find_spec("cellpose_omni") is None:
         raise ImportError(
@@ -245,8 +228,7 @@ def segment_omnipose(
     """Segment every trap with spec == 1 in the chosen FOVs and save its label stack.
 
     Traps run in `run_params.num_analyzers` worker processes. `backend` is not a
-    RunParam so that saved parameter histories replay on any machine. Torch's MPS
-    backend crashes before macOS 14, so the default is the CPU.
+    RunParam so that saved parameter histories replay on any machine.
     """
     out_paths.segment_folder.mkdir(exist_ok=True)
     out_paths.cell_data_folder.mkdir(exist_ok=True)
@@ -275,8 +257,7 @@ def segment_omnipose(
             phase_paths.append(in_paths.channel_folder / phase_name)
             seg_paths.append(out_paths.segment_folder / seg_name)
 
-    # imap queues every trap up front. A trap stack is small (about 0.3 MB), so that
-    # costs little memory.
+    # imap reads every trap stack up front; they are small, so this costs little memory.
     tasks = (
         (load_tiff(phase_path), run_params.mask_threshold, run_params.flow_threshold)
         for phase_path in phase_paths
@@ -299,9 +280,9 @@ def segment_omnipose(
         # Let the workers exit normally; terminating them leaks semaphores.
         pool.close()
         pool.join()
-        # About 2% of worker processes crash while loading native libraries (dyld on
-        # macOS 13.1). The Pool replaces them, so results are unaffected. Pool has no
-        # public way to see replaced workers, hence the private `_pool`.
+        # Workaround: Pool has no public way to see replaced workers, so read the
+        # private `_pool`. Workers that crash while loading (seen on macOS 13) are
+        # replaced by the Pool and do not affect results.
         num_replaced = len(starting_pids - {worker.pid for worker in pool._pool})
 
     if num_replaced:
