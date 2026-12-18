@@ -30,6 +30,7 @@ type YXImage = np.ndarray
 type TCYXImage = np.ndarray
 type CYXImage = np.ndarray
 type TYXImage = np.ndarray
+type TYXLabels = np.ndarray
 
 
 @dataclass
