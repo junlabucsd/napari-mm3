@@ -74,6 +74,10 @@ class RunParams:
     num_analyzers: Annotated[
         int, {"tooltip": "Number of traps segmented in parallel.", "min": 1}
     ] = multiprocessing.cpu_count()
+    # TODO: an unavailable backend (e.g. a history saved with cuda, replayed on a Mac)
+    # makes every worker fail at startup, and the Pool restarts them forever. It
+    # should fail with a clear error that points the user to history.json.
+    backend: TorchBackend = TorchBackend.CPU
 
 
 def gen_default_run_params(in_paths: InPaths) -> RunParams:
@@ -223,12 +227,10 @@ def segment_omnipose(
     in_paths: InPaths,
     run_params: RunParams,
     out_paths: OutPaths,
-    backend: TorchBackend = TorchBackend.CPU,
 ) -> None:
     """Segment every trap with spec == 1 in the chosen FOVs and save its label stack.
 
-    Traps run in `run_params.num_analyzers` worker processes. `backend` is not a
-    RunParam so that saved parameter histories replay on any machine.
+    Traps run in `run_params.num_analyzers` worker processes.
     """
     out_paths.segment_folder.mkdir(exist_ok=True)
     out_paths.cell_data_folder.mkdir(exist_ok=True)
@@ -267,7 +269,7 @@ def segment_omnipose(
     )
     report_every = max(1, len(seg_paths) // 10)
     with start_omnipose_workers(
-        in_paths.model_file, backend, run_params.num_analyzers
+        in_paths.model_file, run_params.backend, run_params.num_analyzers
     ) as pool:
         starting_pids = {worker.pid for worker in pool._pool}
         label_stacks = pool.imap(segment_in_worker, tasks)
@@ -364,7 +366,7 @@ if __name__ == "__main__":
         "--backend",
         type=TorchBackend,
         choices=list(TorchBackend),
-        default=TorchBackend.CPU,
+        default=RunParams.backend,
         help="Torch backend (default: cpu). mps needs macOS 14 or newer.",
     )
     parser.add_argument(
@@ -392,7 +394,8 @@ if __name__ == "__main__":
     run_params.mask_threshold = args.mask_threshold
     run_params.flow_threshold = args.flow_threshold
     run_params.num_analyzers = args.num_analyzers
+    run_params.backend = args.backend
     out_paths = OutPaths(
         segment_folder=args.segment_folder, cell_data_folder=args.cell_data_folder
     )
-    segment_omnipose(in_paths, run_params, out_paths, backend=args.backend)
+    segment_omnipose(in_paths, run_params, out_paths)
