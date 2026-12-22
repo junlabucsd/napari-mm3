@@ -1,0 +1,50 @@
+{
+  "attrs": {
+    "Plot": {
+      "outline_line_color": null
+    },
+    "Grid": {
+      "visible": false
+    },
+    "Toolbar": {
+      "autohide": true
+    },
+    "Title": {
+      "text_font_size": "12px",
+      "text_font_style": "normal",
+      "text_color": "black",
+      "align": "center"
+    },
+    "Axis": {
+      "axis_line_color": "black",
+      "axis_line_alpha": 1.0,
+      "axis_line_width": 1,
+      "major_tick_line_color": "black",
+      "major_tick_line_width": 1,
+      "minor_tick_line_color": "black",
+      "minor_tick_line_width": 1,
+      "major_tick_in": 0,
+      "major_tick_out": 5,
+      "minor_tick_in": 0,
+      "minor_tick_out": 3,
+      "major_label_text_color": "black",
+      "major_label_text_font_size": "13px",
+      "axis_label_text_color": "black",
+      "axis_label_text_font_size": "13px",
+      "axis_label_text_font_style": "normal"
+    },
+    "AdaptiveTicker": {
+      "desired_num_ticks": 4,
+      "num_minor_ticks": 2
+    },
+    "Legend": {
+      "location": "top_right",
+      "border_line_color": null,
+      "background_fill_alpha": 0.6,
+      "label_text_font_size": "11px",
+      "glyph_width": 15,
+      "spacing": 0,
+      "padding": 2
+    }
+  }
+}

@@ -8,6 +8,9 @@ contributions:
   - id: napari-mm3.CropTraps
     title: Performs Mother Machine Analysis
     python_name: napari_mm3.crop_traps:CropTraps
+  - id: napari-mm3.BarcodeReader
+    title: Map cropped trap peaks to trap IDs
+    python_name: napari_mm3._barcode:BarcodeReader
   - id: napari-mm3.SubtractBackground
     title: Performs Mother Machine Analysis
     python_name: napari_mm3.subtract_background:SubtractBackground
@@ -17,6 +20,9 @@ contributions:
   - id: napari-mm3.SegmentUnet
     title: Performs Mother Machine Analysis
     python_name: napari_mm3.segment_unet:SegmentUnet
+  - id: napari-mm3.SegmentOmnipose
+    title: Segment cells with Omnipose
+    python_name: napari_mm3.segment_omnipose:SegmentOmnipose
   - id: napari-mm3.Track
     title: Performs Mother Machine Analysis
     python_name: napari_mm3.track:Track
@@ -45,6 +51,9 @@ contributions:
   - command: napari-mm3.CropTraps
     display_name: CropTraps
     autogenerate: False
+  - command: napari-mm3.BarcodeReader
+    display_name: BarcodeReader
+    autogenerate: False
   - command: napari-mm3.ChannelPicker
     display_name: PickChannels
     autogenerate: False
@@ -56,6 +65,9 @@ contributions:
     autogenerate: False
   - command: napari-mm3.SegmentUnet
     display_name: SegmentUnet
+    autogenerate: False
+  - command: napari-mm3.SegmentOmnipose
+    display_name: SegmentOmnipose
     autogenerate: False
   - command: napari-mm3.Track
     display_name: Track
