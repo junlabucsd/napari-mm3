@@ -8,8 +8,12 @@ import yaml
 
 import napari_mm3
 
-MANIFEST = yaml.safe_load((Path(napari_mm3.__file__).parent / "napari.yaml").read_text())
-PYTHON_NAMES = [command["python_name"] for command in MANIFEST["contributions"]["commands"]]
+MANIFEST = yaml.safe_load(
+    (Path(napari_mm3.__file__).parent / "napari.yaml").read_text()
+)
+PYTHON_NAMES = [
+    command["python_name"] for command in MANIFEST["contributions"]["commands"]
+]
 
 
 @pytest.mark.parametrize("python_name", PYTHON_NAMES, ids=PYTHON_NAMES)

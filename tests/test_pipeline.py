@@ -45,7 +45,11 @@ MAX_LISTED_PROBLEMS = 30
 # Each step's class name in history.json, with its module, the function that runs it,
 # and its output globs relative to the template folder.
 STEPS = {
-    "TIFFExport": ("_tiff_converter", "nd2ToTIFF", ["TIFF/*", "analysis/timetable.json"]),
+    "TIFFExport": (
+        "_tiff_converter",
+        "nd2ToTIFF",
+        ["TIFF/*", "analysis/timetable.json"],
+    ),
     "CropTraps": (
         "crop_traps",
         "compile",
@@ -166,7 +170,9 @@ def diff_tree(
             elif key not in template_node:
                 diffs.append(f"{path}/{key}: extra")
             else:
-                diffs += diff_tree(template_node[key], new_node[key], f"{path}/{key}", rel_tol)
+                diffs += diff_tree(
+                    template_node[key], new_node[key], f"{path}/{key}", rel_tol
+                )
         return diffs
 
     if isinstance(template_node, list) and isinstance(new_node, list):
@@ -201,7 +207,10 @@ def diff_tif(
     """
     template_image = tifffile.imread(template_path)
     new_image = tifffile.imread(new_path)
-    if template_image.shape != new_image.shape or template_image.dtype != new_image.dtype:
+    if (
+        template_image.shape != new_image.shape
+        or template_image.dtype != new_image.dtype
+    ):
         return [
             f"shape/dtype {template_image.shape} {template_image.dtype} "
             f"-> {new_image.shape} {new_image.dtype}"
@@ -220,8 +229,12 @@ def diff_tif(
     n_diff = int(np.count_nonzero(template_image != new_image))
     if n_diff == 0:
         return []
-    max_abs_diff = np.max(np.abs(template_image.astype(np.float64) - new_image.astype(np.float64)))
-    return [f"{n_diff} of {template_image.size} pixels differ, max abs diff {max_abs_diff:g}"]
+    max_abs_diff = np.max(
+        np.abs(template_image.astype(np.float64) - new_image.astype(np.float64))
+    )
+    return [
+        f"{n_diff} of {template_image.size} pixels differ, max abs diff {max_abs_diff:g}"
+    ]
 
 
 def diff_file(template_path: Path, new_path: Path, step: str) -> list[str]:
@@ -229,9 +242,14 @@ def diff_file(template_path: Path, new_path: Path, step: str) -> list[str]:
     if template_path.suffix == ".tif":
         return diff_tif(template_path, new_path, step)
     if template_path.suffix == ".yaml":
-        return diff_tree(yaml.safe_load(template_path.read_text()), yaml.safe_load(new_path.read_text()))
+        return diff_tree(
+            yaml.safe_load(template_path.read_text()),
+            yaml.safe_load(new_path.read_text()),
+        )
     if template_path.suffix == ".json":
-        return diff_tree(json.loads(template_path.read_text()), json.loads(new_path.read_text()))
+        return diff_tree(
+            json.loads(template_path.read_text()), json.loads(new_path.read_text())
+        )
     if template_path.read_bytes() == new_path.read_bytes():
         return []
     return ["bytes differ"]
@@ -246,7 +264,9 @@ def join_truncated(items: list[str], max_items: int = MAX_LISTED_ITEMS) -> str:
 
 
 @pytest.mark.parametrize("template, step", template_step_params())
-def test_step_reproduces_template(template: str, step: str, monkeypatch: pytest.MonkeyPatch):
+def test_step_reproduces_template(
+    template: str, step: str, monkeypatch: pytest.MonkeyPatch
+):
     """Main regression test.
 
     The pipeline runs TIFFExport, CropTraps, channel picking (manual, see the specs test below),
@@ -261,7 +281,9 @@ def test_step_reproduces_template(template: str, step: str, monkeypatch: pytest.
         if importlib.util.find_spec("cellpose_omni") is None:
             pytest.skip("omnipose is not installed")
         if not module.InPaths().model_file.exists():
-            pytest.skip(f"Default Omnipose model not found: {module.InPaths().model_file}")
+            pytest.skip(
+                f"Default Omnipose model not found: {module.InPaths().model_file}"
+            )
 
     # 1. Copy the template without this step's outputs.
     template_dir = DATA_DIR / template
@@ -299,13 +321,19 @@ def test_step_reproduces_template(template: str, step: str, monkeypatch: pytest.
     missing = sorted(str(path) for path in template_files - new_files)
     extra = sorted(str(path) for path in new_files - template_files)
     if missing:
-        problems.append(f"{len(missing)} files in the template were not produced: {join_truncated(missing)}")
+        problems.append(
+            f"{len(missing)} files in the template were not produced: {join_truncated(missing)}"
+        )
     if extra:
-        problems.append(f"{len(extra)} files were produced that are not in the template: {join_truncated(extra)}")
+        problems.append(
+            f"{len(extra)} files were produced that are not in the template: {join_truncated(extra)}"
+        )
     for rel in sorted(template_files & new_files):
         diffs = diff_file(template_dir / rel, run_dir / rel, step)
         if diffs:
-            problems.append(f"{rel}: {len(diffs)} difference(s): {join_truncated(diffs)}")
+            problems.append(
+                f"{rel}: {len(diffs)} difference(s): {join_truncated(diffs)}"
+            )
 
     # 4. Delete the run if it matches, otherwise keep it and fail.
     if not problems:
@@ -355,4 +383,6 @@ def test_specs_match_channel_masks(template: str):
                 f"FOV {fov}: peaks only in specs {sorted(spec_peaks[fov] - mask_peaks[fov])}, "
                 f"only in channel_masks {sorted(mask_peaks[fov] - spec_peaks[fov])}"
             )
-    assert not problems, "specs.yaml and channel_masks.yaml disagree:\n  " + "\n  ".join(problems)
+    assert not problems, (
+        "specs.yaml and channel_masks.yaml disagree:\n  " + "\n  ".join(problems)
+    )
