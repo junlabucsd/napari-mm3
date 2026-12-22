@@ -187,6 +187,10 @@ class CellGraph:
     ) -> tuple[CellId, CellId]:
         self.leaves.remove(cell_id)
 
+        # Daughter 1 is the one nearer the closed end (top of the trap image), so
+        # following daughter 1 traces the mother-cell lineage. Sorted by centroid,
+        # not label: Omnipose labels are not numbered top to bottom.
+        region1, region2 = sorted((region1, region2), key=lambda r: r.centroid[0])
         daughter1 = self.add_leaf(t, region1, orphan=False)
         daughter2 = self.add_leaf(t, region2, orphan=False)
 
