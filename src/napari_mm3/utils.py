@@ -1050,11 +1050,6 @@ def binned_stat(x, y, statistic="mean", bin_edges="sturges", binmin=None):
 # %% Plotting functions
 
 
-def cell_growth_func():
-    """get rid of this."""
-    pass
-
-
 def plot_against_birth_time(cells: dict[str, Cell], fn):
     t_to_v = {}
     for cell_id, cell in cells.items():
@@ -1112,7 +1107,6 @@ def plot_adder(df: pl.DataFrame):
     fig, ax = plt.subplots(4, 1, figsize=(4.5, 15), sharex=True)
     birth_times = df["birth_time_idx"]
     septum_position = df["septum_position_fraction"]
-    div = ~septum_position.is_null()
 
     div = ~septum_position.is_null()
     ax[0].hexbin(
