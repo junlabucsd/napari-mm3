@@ -20,6 +20,7 @@ The template's history.json records the parameters used, so the run can be repli
 """
 
 import importlib
+import importlib.util
 import json
 import math
 import shutil
@@ -62,6 +63,11 @@ STEPS = {
     ),
     "SegmentUnet": ("segment_unet", "segmentUNet", ["analysis/segmented/*seg_unet*"]),
     "SegmentOtsu": ("segment_otsu", "segmentOTSU", ["analysis/segmented/*seg_otsu*"]),
+    "SegmentOmnipose": (
+        "segment_omnipose",
+        "segment_omnipose",
+        ["analysis/segmented/*seg_omnipose*"],
+    ),
     "Track": ("track", "track_cells", ["analysis/cell_data/*", "analysis/tracks/*"]),
 }
 
@@ -244,13 +250,18 @@ def test_step_reproduces_template(template: str, step: str, monkeypatch: pytest.
     """Main regression test.
 
     The pipeline runs TIFFExport, CropTraps, channel picking (manual, see the specs test below),
-    SubtractBackground, SegmentOtsu/SegmentUnet and Track. Each step re-runs from the template's
-    own inputs, so a failure points at that step alone.
+    SubtractBackground, SegmentOtsu/SegmentUnet/SegmentOmnipose and Track. Each step re-runs
+    from the template's own inputs, so a failure points at that step alone.
     """
     module_name, function_name, globs = STEPS[step]
     module = importlib.import_module(f"napari_mm3.{module_name}")
     if step == "SegmentUnet" and not module.InPaths().model_file.exists():
         pytest.skip(f"Default U-Net model not found: {module.InPaths().model_file}")
+    if step == "SegmentOmnipose":
+        if importlib.util.find_spec("cellpose_omni") is None:
+            pytest.skip("omnipose is not installed")
+        if not module.InPaths().model_file.exists():
+            pytest.skip(f"Default Omnipose model not found: {module.InPaths().model_file}")
 
     # 1. Copy the template without this step's outputs.
     template_dir = DATA_DIR / template
