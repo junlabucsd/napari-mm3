@@ -8,7 +8,8 @@ the outputs of every step, and analysis/specs.yaml from channel picking.
 Each step recorded in history.json is tested as follows:
 
 1. Copy the template into tests/last_run/<template>/<step>/ without that step's outputs.
-2. Re-run the step with the parameters of its last history.json entry.
+2. Re-run the step with the parameters of its last history.json entry (Omnipose uses this
+   machine's default backend and worker count instead).
 3. Compare the new outputs with the template's.
 4. Delete the run folder if it matches, otherwise keep it for inspection.
 
@@ -38,6 +39,10 @@ LAST_RUN_DIR = Path(__file__).parent / "last_run"
 FLOAT_REL_TOL = 1e-6
 # U-Net masks: largest allowed fraction of pixels per file where (label > 0) differs.
 UNET_MASK_MAX_DIFF_FRACTION = 1e-3
+# Omnipose labels: most pixels per file whose label may differ. The templates were made on
+# a CPU, and a GPU moves the odd outline by one pixel. A split, merged or missed cell
+# changes many more pixels than this, so it still fails.
+OMNIPOSE_MAX_DIFF_PIXELS = 3
 # Report truncation: files or differences listed per problem line, and problem lines per test.
 MAX_LISTED_ITEMS = 10
 MAX_LISTED_PROBLEMS = 30
@@ -199,11 +204,13 @@ def diff_tif(
     new_path: Path,
     step: str,
     unet_mask_max_diff_fraction: float = UNET_MASK_MAX_DIFF_FRACTION,
+    omnipose_max_diff_pixels: int = OMNIPOSE_MAX_DIFF_PIXELS,
 ) -> list[str]:
     """Return differences between two TIFFs (empty if they match).
 
     Images must be identical, except SegmentUnet masks, whose foreground may differ
-    in up to a fraction unet_mask_max_diff_fraction of pixels.
+    in up to a fraction unet_mask_max_diff_fraction of pixels, and SegmentOmnipose labels,
+    which may differ at up to omnipose_max_diff_pixels pixels.
     """
     template_image = tifffile.imread(template_path)
     new_image = tifffile.imread(new_path)
@@ -227,7 +234,8 @@ def diff_tif(
         return []
 
     n_diff = int(np.count_nonzero(template_image != new_image))
-    if n_diff == 0:
+    max_diff_pixels = omnipose_max_diff_pixels if step == "SegmentOmnipose" else 0
+    if n_diff <= max_diff_pixels:
         return []
     max_abs_diff = np.max(
         np.abs(template_image.astype(np.float64) - new_image.astype(np.float64))
@@ -311,6 +319,10 @@ def test_step_reproduces_template(
     in_paths = ez_deserialize(in_dict, module.InPaths())
     run_params = ez_deserialize(run_dict, module.gen_default_run_params(in_paths))
     out_paths = ez_deserialize(out_dict, module.OutPaths())
+    if step == "SegmentOmnipose":
+        # Test the backend people get by default on this machine, not the recorded one.
+        run_params.backend = module.DEFAULT_BACKEND
+        run_params.num_analyzers = module.DEFAULT_NUM_WORKERS
     step_function = getattr(module, function_name)
     step_function(in_paths, run_params, out_paths)
 
