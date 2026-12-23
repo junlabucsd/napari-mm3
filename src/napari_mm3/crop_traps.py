@@ -606,7 +606,9 @@ def compile(in_paths: InPaths, p: RunParams, out_paths: OutPaths) -> None:
     df_files = generate_tif_dataframe(in_paths.TIFF_dir)
     missing_fovs = sorted(set(p.FOVs) - set(df_files["fov"]))
     if missing_fovs:
-        raise ValueError(f"No TIFFs found for FOVs {missing_fovs} in {in_paths.TIFF_dir}")
+        raise ValueError(
+            f"No TIFFs found for FOVs {missing_fovs} in {in_paths.TIFF_dir}"
+        )
 
     out_paths.analysis_dir.mkdir(exist_ok=True)
     out_paths.channel_dir.mkdir(exist_ok=True)

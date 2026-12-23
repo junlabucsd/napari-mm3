@@ -140,20 +140,12 @@ def construct_cell(
 
         elong_rate = None
         if len(time_idxs) > 1:
-            # calculate the average growth rate
-            try:
-                rel_times_hr = (
-                    (np.array(abs_times_s) - abs_times_s[0]) / 60.0 / 60.0
-                ).astype(np.float64)
-                log_lengths = (np.log(lengths_um + [division_length_um])).astype(
-                    np.float64
-                )
-
-                p = np.polyfit(rel_times_hr, log_lengths, 1)  # this wants float64
-                # old form: sb*2**(alpha*t)
-                elong_rate = p[0]  # convert to hours
-            except ValueError:
-                print(f"Elongation rate calculate failed for {id}.")
+            # Slope of ln(length) against time. The division point is the daughters'
+            # summed length in their first frame.
+            times_s = np.array([*abs_times_s, abs_division_time_s])
+            rel_times_hr = (times_s - times_s[0]) / 3600
+            log_lengths = np.log([*lengths_um, division_length_um])
+            elong_rate = np.polyfit(rel_times_hr, log_lengths, 1)[0]
 
     return Cell(
         id=cell_id,
@@ -242,33 +234,6 @@ def write_cells_to_matlab(cells, path_out):
         cells[cell_id] = new_cell
     with open(path_out, "wb") as f:
         sio.savemat(f, cells)
-
-
-# %% Random utility function for parsing range strings
-def range_string_to_indices(range_string):
-    """Convert a range string to a list of indices."""
-    print(f"'{range_string}'")
-    try:
-        range_string = range_string.replace(" ", "")
-        split = range_string.split(",")
-        indices = []
-        for items in split:
-            # If it's a range
-            if "-" in items:
-                limits = list(map(int, items.split("-")))
-                if len(limits) == 2:
-                    # Make it an inclusive range, as users would expect
-                    limits[1] += 1
-                    indices += list(range(limits[0], limits[1]))
-            # If it's a single item.
-            else:
-                indices += [int(items)]
-        print("Index range string valid!")
-        return indices
-    except:  # noqa: E722
-        raise ValueError(
-            "Index range string invalid. Returning empty range until a new string is specified."
-        )
 
 
 # %% Convenience functions for interaction and foci..
@@ -760,15 +725,14 @@ def find_all_cell_intensities_helper(
             )
             peak_cells = fov_cells[fov_id][peak_id]
             for _, cell in peak_cells.items():
-                cell_times = [i - 1 for i in cell.time_idxs]
                 fl_tots = (
                     gen_cell_intensities(
-                        cell.labels, seg_stack[cell_times], fl_stack[cell_times]
+                        cell.labels, seg_stack[cell.time_idxs], fl_stack[cell.time_idxs]
                     )
                     - noise_level
                 )
-                area_avg_fl_px2 = fl_tots / cell.areas_um2 / cell.pxl2um**2
-                vol_avg_fl_px3 = fl_tots / cell.areas_um2 / cell.pxl2um**3
+                area_avg_fl_px2 = fl_tots / cell.areas_um2 * cell.pxl2um**2
+                vol_avg_fl_px3 = fl_tots / cell.volumes_um3 * cell.pxl2um**3
                 if cell.tot_fls is None:
                     cell.tot_fls = {channel_name: fl_tots.tolist()}
                     cell.area_avg_fl_px2 = {channel_name: area_avg_fl_px2.tolist()}

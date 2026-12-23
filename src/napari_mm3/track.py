@@ -233,17 +233,26 @@ def prune_leaves(cell_graph: CellGraph, t: int, lost_cell_time: int):
             cell_graph.remove_leaf(cell_id)
 
 
+def new_cell_y_limit(
+    track_params: TrackParams, frame_regions: list[RegionProperties]
+) -> float:
+    """Row (px) above which a region may start a new lineage in this frame.
+
+    Set by `y_cutoff`, or by the first region past the top `region_cutoff` ones if that
+    is higher. `frame_regions` must hold all of the frame's regions, in any order:
+    labels aren't necessarily numbered top to bottom.
+    """
+    ys = sorted(r.centroid[0] for r in frame_regions)
+    return min([track_params.y_cutoff, *ys[track_params.region_cutoff :]])
+
+
 def add_regions(
-    graph: CellGraph, track_params: TrackParams, t_idx, regions: list[RegionProperties]
-):
+    graph: CellGraph, t_idx: int, regions: list[RegionProperties], y_limit: float
+) -> None:
+    """Start a new lineage from each region above `y_limit`."""
     for r in regions:
-        if (
-            r.centroid[0] < track_params.y_cutoff
-            and r.label <= track_params.region_cutoff
-        ):
+        if r.centroid[0] < y_limit:
             graph.add_leaf(t_idx, r)
-        else:
-            break
 
 
 def check_growth(
@@ -308,7 +317,7 @@ def check_division(
     Return False if nothing should happend and regions ignored
     Return True if cell should divide into the regions.
     """
-    r1, r2 = (region1, region2) if region1.label < region2.label else (region2, region1)
+    r1, r2 = sorted((region1, region2), key=lambda r: r.centroid[0])
 
     # make sure combined size of daughters is not too big
     combined_size = region1.axis_major_length + region2.axis_major_length
@@ -351,6 +360,7 @@ def link_new_regions(
     if len(regions) == 0:
         return
 
+    y_limit = new_cell_y_limit(track_params, regions)
     region_ys = [r.bbox[0] for r in regions]
     y0 = min(region_ys)
     leaf_ys = np.array([graph.regions[leaf_id].centroid[0] for leaf_id in graph.leaves])
@@ -387,7 +397,7 @@ def link_new_regions(
             if check_growth(track_params, y0, leaf_region, first_region):
                 graph.connect_leaf_to_region(leaf_id, t, first_region)
             else:
-                add_regions(graph, track_params, t, [first_region])
+                add_regions(graph, t, [first_region], y_limit)
             continue
         if len(closest_regions_to_leaf) >= 2:
             # note: tuples are compared element-by-element, which makes this work.
@@ -425,17 +435,13 @@ def link_new_regions(
                 d1, d2 = graph.divide_cell(leaf_id, t, r1, r2)
 
                 # if one of the regions is out of bounds, don't bother tracking it.
-                if (r1.centroid[0] >= track_params.y_cutoff) or (
-                    r1.label > track_params.region_cutoff
-                ):
+                if r1.centroid[0] >= y_limit:
                     graph.remove_leaf(d1)
 
-                if (r2.centroid[0] >= track_params.y_cutoff) or (
-                    r2.label > track_params.region_cutoff
-                ):
+                if r2.centroid[0] >= y_limit:
                     graph.remove_leaf(d2)
 
-            add_regions(graph, track_params, t, rest_of_rs)
+            add_regions(graph, t, rest_of_rs, y_limit)
 
 
 def cell_lineage_from_graph(
@@ -588,7 +594,7 @@ def make_channel_lineages(
     for t, regions in enumerate(regions_by_time, start=start_time_index):
         prune_leaves(graph, t, track_params.lost_cell_time)
         if not graph.leaves:
-            add_regions(graph, track_params, t, regions)
+            add_regions(graph, t, regions, new_cell_y_limit(track_params, regions))
         else:
             link_new_regions(track_params, graph, regions, t)
 
@@ -622,7 +628,9 @@ def track_single_step(
         return
     prune_leaves(cell_graph, t, track_params.lost_cell_time)
     if not cell_graph.leaves:
-        add_regions(cell_graph, track_params, t, new_regions)
+        add_regions(
+            cell_graph, t, new_regions, new_cell_y_limit(track_params, new_regions)
+        )
     else:
         link_new_regions(track_params, cell_graph, new_regions, t)
 
@@ -776,7 +784,9 @@ class InPaths:
     specs_path: Path = Path("./analysis/specs.yaml")
     segmented_dir: Annotated[Path, {"mode": "d"}] = Path("./analysis/segmented")
     channels_dir: Annotated[Path, {"mode": "d"}] = Path("./analysis/channels")
-    seg_img: Annotated[str, {"choices": ["seg_unet", "seg_otsu"]}] = "seg_unet"
+    seg_img: Annotated[str, {"choices": ["seg_unet", "seg_otsu", "seg_omnipose"]}] = (
+        "seg_unet"
+    )
 
 
 @dataclass

@@ -281,30 +281,24 @@ def _apply_seralized_widget(widget, value):
     widget.value = value
 
 
-def range_string_to_indices(range_string):
-    """Convert a range string to a list of indices."""
-    print(f"'{range_string}'")
-    try:
-        range_string = range_string.replace(" ", "")
-        split = range_string.split(",")
-        indices = []
-        for items in split:
-            # If it's a range
-            if "-" in items:
-                limits = list(map(int, items.split("-")))
-                if len(limits) == 2:
-                    # Make it an inclusive range, as users would expect
-                    limits[1] += 1
-                    indices += list(range(limits[0], limits[1]))
-            # If it's a single item.
-            else:
-                indices += [int(items)]
-        print("Index range string valid!")
-        return indices
-    except:  # noqa: E722
-        raise ValueError(
-            "Index range string invalid. Returning empty range until a new string is specified."
-        )
+def range_string_to_indices(range_string: str) -> list[int]:
+    """Parse numbers and inclusive ranges such as "1-3, 7"; blank gives []."""
+    if not range_string.strip():
+        return []
+    indices = []
+    for token in range_string.split(","):
+        first, dash, last = token.strip().partition("-")
+        if not first.strip().isdecimal() or (dash and not last.strip().isdecimal()):
+            raise ValueError(
+                f"Invalid index range {token.strip()!r}. "
+                "Enter numbers or ranges such as 1-3, 7."
+            )
+        start = int(first)
+        end = int(last) if dash else start
+        if start > end:
+            raise ValueError(f"Reversed index range {token.strip()!r}")
+        indices += range(start, end + 1)
+    return indices
 
 
 class MM3Container(Container):
@@ -560,7 +554,8 @@ def ez_deserialize(f: dict, ref: Any):
     cast to the type of ref's current value."""
     for p, x in vars(ref).items():
         historic_value = f[p]
-        if isinstance(x, Enum):
+        # str() of a StrEnum member is its value, not "Class.NAME", so cast it by value.
+        if isinstance(x, Enum) and not isinstance(x, StrEnum):
             historic_value_cast = type(x)[historic_value.split(".")[1]]
         elif isinstance(x, bool):
             if historic_value not in ("True", "False"):
@@ -602,11 +597,15 @@ class MM3Container2(Container):
     Refer to magicgui.type_map for more details.
     """
 
-    def __init__(self, viewer: Viewer):
+    def __init__(self, viewer: Viewer, *, show_activity: bool = True) -> None:
         super().__init__()
-        viewer.window._status_bar._toggle_activity_dock(True)
+        if show_activity:
+            viewer.window._status_bar._toggle_activity_dock(True)
 
-    def regen_widgets(self):
+    def regen_widgets(self) -> None:
+        # Pending Qt show events can open detached controls as separate windows.
+        for widget in self:
+            widget.hide()
         self.clear()
         self.add_in_folders()
         if not self.initialized:
