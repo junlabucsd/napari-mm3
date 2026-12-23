@@ -10,6 +10,7 @@ import argparse
 import importlib.util
 import logging
 import multiprocessing
+import platform
 from dataclasses import dataclass
 from enum import StrEnum
 from multiprocessing.pool import Pool
@@ -39,17 +40,25 @@ from .utils import TIFF_FORMAT_PEAK, TYXImage, TYXLabels
 if TYPE_CHECKING:
     from cellpose_omni.models import CellposeModel
 
-# Omnipose's own diameter-based rescaling is off: the model was trained at the images'
-# native pixel size, so diameter 0 leaves them unscaled.
-EVAL_DIAMETER_PX = 0
-# Clustering merges the over-split cells that Omnipose's default mask recovery gives.
-EVAL_CLUSTER = True
+# Tiles per network pass. Large batches are what make a GPU worthwhile, since a single
+# trap frame is too small to keep it busy; on a CPU they are slower.
+TILES_PER_BATCH_CPU = 2
+TILES_PER_BATCH_GPU = 128
 
 
 class TorchBackend(StrEnum):
     CPU = "cpu"
     CUDA = "cuda"
     MPS = "mps"  # needs macOS 14+; torch's MPS backend crashes on older versions
+
+
+# Apple silicon Macs default to the GPU. 8 workers keep it busy; with 20 it was slower.
+if platform.system() == "Darwin" and platform.machine() == "arm64":
+    DEFAULT_BACKEND = TorchBackend.MPS
+    DEFAULT_NUM_WORKERS = 8
+else:
+    DEFAULT_BACKEND = TorchBackend.CPU
+    DEFAULT_NUM_WORKERS = multiprocessing.cpu_count()
 
 
 @dataclass
@@ -85,8 +94,8 @@ class RunParams:
             "a run, frame chunks for a preview.",
             "min": 1,
         },
-    ] = multiprocessing.cpu_count()
-    backend: TorchBackend = TorchBackend.CPU
+    ] = DEFAULT_NUM_WORKERS
+    backend: TorchBackend = DEFAULT_BACKEND
 
 
 def gen_default_run_params(in_paths: InPaths) -> RunParams:
@@ -134,31 +143,85 @@ def load_omnipose_model(model_file: Path, backend: TorchBackend) -> "CellposeMod
     )
 
 
+def run_network(model: "CellposeModel", phase_stack: TYXImage) -> np.ndarray:
+    """Run the neural network on a whole trap: the first half of segmentation.
+
+    Takes a (T, Y, X) phase stack and returns (T, 4, Y, X) per-pixel maps: flow y and
+    flow x (pointing towards the cell's middle), distance to the cell edge, and boundary.
+    `segment_stack` then turns these maps into cell labels.
+
+    Duplicates padding/tiling/blending from Omnipose's `CellposeModel.eval`, because neither
+    way of giving it a stack is usable for us.
+
+    - A list or array of frames goes through the network one frame at a time, which
+      leaves a GPU mostly idle.
+    - An `omnipose.data.eval_set` is batched, but a batch with no cells discards the
+      masks of every frame before it. It also takes the number of flow steps from the
+      first batch's average instead of from each frame, which changes the outlines.
+
+    If a later version fixes the batched mode, this function can probably go.
+    (as of omnipose 1.0.7.dev75, commit 492ca01):
+    """
+    from cellpose_omni import transforms
+
+    # All frames have the same shape, so they share one tile layout and one crop.
+    frame_tiles = []
+    for frame in phase_stack:
+        image = transforms.convert_image(
+            frame, channels=[0, 0], normalize=False, nchan=model.nchan, omni=True
+        )
+        image = transforms.normalize_img(image, omni=True)
+        padded, (rows, cols) = transforms.pad_image_ND(image.transpose(2, 0, 1))
+        tiles, tile_slices, padded_shape, _ = transforms.make_tiles_ND(padded)
+        frame_tiles.append(tiles)
+    all_tiles = np.concatenate(frame_tiles)
+
+    on_cpu = model.device.type == "cpu"
+    batch_size = TILES_PER_BATCH_CPU if on_cpu else TILES_PER_BATCH_GPU
+    tile_fields = np.concatenate(
+        [
+            model.network(all_tiles[start : start + batch_size])[0]
+            for start in range(0, len(all_tiles), batch_size)
+        ]
+    )
+
+    # Blend each frame's overlapping tiles, then crop off the padding.
+    fields = [
+        transforms.average_tiles_ND(one_frame, tile_slices, padded_shape)
+        for one_frame in np.split(tile_fields, len(phase_stack))
+    ]
+    return np.stack(fields)[:, :, rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1]
+
+
 def segment_stack(
     model: "CellposeModel",
     phase_stack: TYXImage,
     mask_threshold: float,
     flow_threshold: float,
-    diameter_px: float = EVAL_DIAMETER_PX,
-    cluster: bool = EVAL_CLUSTER,
 ) -> TYXLabels:
     """Segment a (T, Y, X) phase stack; return (T, Y, X) uint16 labels."""
-    label_images, _, _ = model.eval(
-        list(phase_stack),
-        channels=[0, 0],
-        diameter=diameter_px,
-        omni=True,
-        mask_threshold=mask_threshold,
-        cluster=cluster,
-        flow_threshold=flow_threshold,
-        # The default averages 4 built-in networks, which reloads the network from disk
-        # before every frame; this model is a single file.
-        net_avg=False,
-        # Skip reloading the weights that the constructor already loaded; on a GPU that
-        # reload also fails, because it expects a DataParallel-wrapped network.
-        model_loaded=True,
-        show_progress=False,
-    )
+    import omnipose.core
+    import torch
+
+    label_images = []
+    for flow_y, flow_x, distance, boundary in run_network(model, phase_stack):
+        label_image, *_ = omnipose.core.compute_masks(
+            np.stack([flow_y, flow_x]),
+            distance,
+            bd=boundary,
+            mask_threshold=mask_threshold,
+            flow_threshold=flow_threshold,
+            # Clustering merges the over-split cells that the default recovery gives.
+            cluster=True,
+            min_size=15,
+            nclasses=model.nclasses,
+            # Always on the CPU: for images this small, the flow-error check is about
+            # 40 times slower on MPS.
+            use_gpu=False,
+            device=torch.device("cpu"),
+        )
+        label_images.append(label_image)
+
     label_stack = np.stack(label_images)
     assert label_stack.shape == phase_stack.shape, (
         label_stack.shape,
@@ -588,7 +651,10 @@ if __name__ == "__main__":
         type=TorchBackend,
         choices=list(TorchBackend),
         default=RunParams.backend,
-        help="Torch backend (default: cpu). mps needs macOS 14 or newer.",
+        help=(
+            f"Torch backend (default: {RunParams.backend}). "
+            "mps needs macOS 14 or newer."
+        ),
     )
     parser.add_argument(
         "--num-analyzers",
@@ -596,7 +662,7 @@ if __name__ == "__main__":
         default=RunParams.num_analyzers,
         help=(
             "Number of traps segmented in parallel "
-            f"(default: the number of CPU cores, {RunParams.num_analyzers})"
+            f"(default: {RunParams.num_analyzers})"
         ),
     )
     args = parser.parse_args()
