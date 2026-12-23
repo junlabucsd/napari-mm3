@@ -3,7 +3,6 @@ __all__ = [
     "Cell",
     "Cells",
     "feretdiameter",
-    "cell_growth_func",
     "find_complete_cells",
     "find_mother_cells",
     "filter_cells",
@@ -18,7 +17,6 @@ __all__ = [
 from .utils import (
     Cell,
     Cells,
-    cell_growth_func,
     feretdiameter,
     filter_cells,
     find_all_cell_intensities,

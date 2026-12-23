@@ -106,15 +106,15 @@ def load_omnipose_model(model_file: Path, backend: TorchBackend) -> "CellposeMod
     try:
         import torch
         from cellpose_omni import models
-        from omnipose import utils as omnipose_utils
     except ImportError as err:
         raise ImportError(
             f"omnipose failed to import ({err}). "
             "It is an optional dependency: pip install 'napari-mm3[omnipose]'"
         ) from err
 
-    # Omnipose logs every tiled frame at INFO, which floods the console.
-    omnipose_utils.omnipose_logger.setLevel(logging.WARNING)
+    # Importing omnipose sets the root logger to INFO, and it then logs every tiled or
+    # blank frame, which floods the console.
+    logging.getLogger().setLevel(logging.WARNING)
 
     if not model_file.exists():
         raise FileNotFoundError(f"Omnipose model not found: {model_file}")
@@ -154,6 +154,9 @@ def segment_stack(
         # The default averages 4 built-in networks, which reloads the network from disk
         # before every frame; this model is a single file.
         net_avg=False,
+        # Skip reloading the weights that the constructor already loaded; on a GPU that
+        # reload also fails, because it expects a DataParallel-wrapped network.
+        model_loaded=True,
         show_progress=False,
     )
     label_stack = np.stack(label_images)
