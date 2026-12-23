@@ -30,15 +30,13 @@ from ._deriving_widgets import (
 from .utils import (
     TIFF_FORMAT_PEAK,
     Cell,
+    TYXImage,
     construct_cell,
     find_complete_cells,
     write_cells_to_json,
 )
 
-type TYXImage = np.ndarray
-type YXImage = np.ndarray
-
-CHANNEL_CELL_GRAPH = "%s_track_xy%03d_p%04d.pickle"
+CHANNEL_GRAPH_PATH = "%s_track_xy%03d_p%04d.pickle"
 
 
 @dataclass
@@ -601,7 +599,7 @@ def make_channel_lineages(
     # TODO: parametrize this
     track_path = Path("./analysis/tracks")
     track_path.mkdir(exist_ok=True)
-    graph_path = track_path / (CHANNEL_CELL_GRAPH % ("", fov_id, peak_id))
+    graph_path = track_path / (CHANNEL_GRAPH_PATH % ("", fov_id, peak_id))
     with graph_path.open("wb") as f:
         pickle.dump(graph, f, protocol=pickle.HIGHEST_PROTOCOL)
     return graph
@@ -619,7 +617,7 @@ def track_single_step(
     Modifies the associated file.
     """
     track_path = Path("./analysis/tracks")
-    graph_path = track_path / (CHANNEL_CELL_GRAPH % ("", fov_id, peak_id))
+    graph_path = track_path / (CHANNEL_GRAPH_PATH % ("", fov_id, peak_id))
     try:
         with graph_path.open("rb") as f:
             cell_graph = pickle.load(f)

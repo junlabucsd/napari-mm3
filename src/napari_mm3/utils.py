@@ -25,11 +25,14 @@ TIFF_FORMAT_PEAK = "%s_xy%03d_p%04d_%s.tif"
 TIFF_FORMAT_NO_PEAK = "%s_xy%03d_%s.tif"
 TIFF_FORMAT_PEAK_NO_SUFFIX = "%s_xy%03d_p%04d.tif"
 
-# common image type. T = time axis, C = color axis, YX = the image
+# types. these just help keep me sane, not for formal verificaiton.
+# Typically uint16
 type YXImage = np.ndarray
 type TCYXImage = np.ndarray
 type CYXImage = np.ndarray
 type TYXImage = np.ndarray
+# for label images, typically uint16 or uint8
+type YXLabels = np.ndarray
 type TYXLabels = np.ndarray
 
 
